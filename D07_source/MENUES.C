@@ -3472,6 +3472,9 @@ void endanimvol43(long fr)
     }
 }
 
+// for sound streaming to distinguish between ANM playback and ingame SFX
+char isplayinganmsnd = 0;
+
 char fullanmramload = 0;         // Externed in animlib.c further
 char decideanmloadmode(char *filename)
 {
@@ -3522,6 +3525,7 @@ void playanm(char *fn, char t)
     byte *palptr = NULL;
 
     decideanmloadmode(fn); // 0 = low-RAM streaming, 1 = full RAM
+    isplayinganmsnd = 1;   // playing an ANM sound via streaming
 
     // Flush keyboard queue for some animations
     if (t != 7 && t != 9 && t != 10 && t != 11)
@@ -3687,5 +3691,6 @@ ENDOFANIMLOOP:
     ANIM_FreeAnim();
     suckcache(anim);
     suckcache(sound_stream_ctx);
+    isplayinganmsnd = 0; // stopped playing an ANM sound via streaming
     walock[MAXTILES - 3 - t] = 1;
 }

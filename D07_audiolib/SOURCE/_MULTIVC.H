@@ -78,7 +78,8 @@ typedef enum
    Raw,
    VOC,
    DemandFeed,
-   WAV
+   WAV,
+   ADPCM
    } wavedata;
 
 typedef enum
@@ -87,6 +88,8 @@ typedef enum
    KeepPlaying
    } playbackstatus;
 
+
+#define ADPCM_PAGE_SAMPLES 512
 
 typedef struct VoiceNode
    {
@@ -128,6 +131,21 @@ typedef struct VoiceNode
 
    unsigned long callbackval;
 
+   /* Native 2/3/4/5-bit DVI/IMA ADPCM decoder state */
+   unsigned char *adpcm_data_start;
+   unsigned long  adpcm_data_size;
+   unsigned char *adpcm_src;
+   unsigned long  adpcm_remaining_bytes;
+   int            adpcm_block_align;
+   int            adpcm_block_payload_size;
+   int            adpcm_block_pos;
+   int            adpcm_bits;
+   unsigned int   adpcm_bit_buf;
+   int            adpcm_bit_cnt;
+   int            adpcm_predictor;
+   int            adpcm_step_index;
+   unsigned char  adpcm_out_bits;
+   unsigned char  adpcm_buf[ ADPCM_PAGE_SAMPLES * 2 ];
    } VoiceNode;
 
 typedef struct
@@ -206,6 +224,7 @@ static playbackstatus MV_GetNextVOCBlock( VoiceNode *voice );
 static playbackstatus MV_GetNextDemandFeedBlock( VoiceNode *voice );
 static playbackstatus MV_GetNextRawBlock( VoiceNode *voice );
 static playbackstatus MV_GetNextWAVBlock( VoiceNode *voice );
+static playbackstatus MV_GetNextADPCMBlock( VoiceNode *voice );
 
 static void       MV_ServiceRecord( void );
 static VoiceNode *MV_GetVoice( int handle );

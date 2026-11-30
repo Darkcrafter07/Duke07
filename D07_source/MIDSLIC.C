@@ -8,6 +8,7 @@
 #include <io.h>
 #include <fcntl.h>
 #include "midslic.h"
+#include "duke3d.h"
 
 // External cache1d stream functions from engine/cache1d.c
 extern long kopen4group_stream(char *filename);
@@ -138,6 +139,260 @@ static unsigned long m_last_slice_ticks = 0;
 // TOTAL mus memory |121256|Instead of the 1-4+ MB required for heavy
 // (includ MusicPtr)|      |MIDI/XMI files and conversion            
 //------------------+------+------------------------------------------
+
+
+//----------------------------------------------------------------------------
+// - Sounds.c integration (may be placed before "playmusic" instead - START -
+//----------------------------------------------------------------------------
+#define XMI_SLICE_FMT      "D3DMU%03d.XMI"
+#define XMI_MAX_TMP_FILES  512
+
+int m_midislic_busy = 0;
+int m_midislic_activepage = 0;
+int m_midislic_slice_count = 0;
+int m_midislic_cur_slice = 0;
+int m_midislic_disk_mode = 0;
+unsigned int m_midislic_nextbytes = 0;
+
+// These are declared in sounds.c
+extern long m_mus_buf_size;
+extern long m_mus_half_size;
+extern unsigned int m_mus_slice_limit;
+extern char *MusicPtr;             // RAM amount dependent initial MIDI buffer size
+extern char m_mus_cache_lock;      // 255 = permanent lock in Build cache1d
+
+void MIDISLIC_CloseTempCache(void)
+{
+    int i;
+    char fname[16];
+
+    for (i = 0; i < m_midislic_slice_count; i++)
+    {
+        sprintf(fname, XMI_SLICE_FMT, i);
+        unlink(fname);
+    }
+
+    m_midislic_slice_count = 0;
+    m_midislic_cur_slice = 0;
+}
+
+int MIDISLIC_BuildTempCache(const char *fn)
+{
+    unsigned int sz;
+    int fd;
+    char fname[16];
+
+    MIDISLIC_CloseTempCache();
+
+    if (!MIDISLIC_OpenStreamFile(fn))
+    {
+        return 0;
+    }
+
+    // Render all slices once at level load (loop_song = 0) into separate 8.3 XMI files
+    while (m_midislic_slice_count < XMI_MAX_TMP_FILES)
+    {
+        sz = MIDISLIC_RenderNextSlice((unsigned char *)MusicPtr, m_mus_slice_limit, 0);
+        if (sz <= 70)
+        {
+            break;
+        }
+
+        sprintf(fname, XMI_SLICE_FMT, m_midislic_slice_count);
+        fd = open(fname, O_BINARY | O_CREAT | O_TRUNC | O_WRONLY, S_IREAD | S_IWRITE);
+        if (fd == -1)
+        {
+            MIDISLIC_CloseStream();
+            MIDISLIC_CloseTempCache();
+            return 0;
+        }
+
+        if (write(fd, MusicPtr, sz) != (int)sz)
+        {
+            close(fd);
+            MIDISLIC_CloseStream();
+            MIDISLIC_CloseTempCache();
+            return 0;
+        }
+
+        close(fd);
+        m_midislic_slice_count++;
+    }
+
+    MIDISLIC_CloseStream();
+
+    if (m_midislic_slice_count == 0)
+    {
+        MIDISLIC_CloseTempCache();
+        return 0;
+    }
+
+    m_midislic_cur_slice = 0;
+    return 1;
+}
+
+void MIDISLIC_NotifyFallbackFTA(void)
+{
+    strcpy(fta_quotes[122], "TEMP FILE FAILED: STREAMING DIRECTLY (SLOWER)");
+    FTA(122, &ps[myconnectindex]);
+}
+
+void MIDISLIC_PrefillShadowPage(void)
+{
+    int shadow_page, fd;
+    long flen;
+    unsigned char *dst;
+    char fname[16];
+
+    shadow_page = m_midislic_activepage ^ 1;
+    dst = (unsigned char *)MusicPtr + (shadow_page * m_mus_half_size);
+
+    // Fallback mode: direct on-the-fly rendering without temp files
+    if (!m_midislic_disk_mode)
+    {
+        if (!MIDISLIC_IsStreamActive())
+        {
+            m_midislic_nextbytes = 0;
+            return;
+        }
+        memset(dst, 0, m_mus_half_size);
+        m_midislic_nextbytes = MIDISLIC_RenderNextSlice(dst, m_mus_slice_limit, 1);
+        return;
+    }
+
+    // Multi-file disk-cached mode
+    if (m_midislic_slice_count <= 0)
+    {
+        m_midislic_nextbytes = 0;
+        return;
+    }
+
+    sprintf(fname, XMI_SLICE_FMT, m_midislic_cur_slice);
+    fd = open(fname, O_BINARY | O_RDONLY);
+    if (fd == -1)
+    {
+        m_midislic_nextbytes = 0;
+        return;
+    }
+
+    flen = filelength(fd);
+    if (flen <= 0 || flen > m_mus_half_size)
+    {
+        close(fd);
+        m_midislic_nextbytes = 0;
+        return;
+    }
+
+    memset(dst, 0, m_mus_half_size);
+    if (read(fd, dst, (unsigned int)flen) != (int)flen)
+    {
+        close(fd);
+        m_midislic_nextbytes = 0;
+        return;
+    }
+
+    close(fd);
+
+    m_midislic_nextbytes = (unsigned int)flen;
+    m_midislic_cur_slice++;
+    if (m_midislic_cur_slice >= m_midislic_slice_count)
+    {
+        m_midislic_cur_slice = 0;
+    }
+}
+
+int MIDISLIC_SwapPage(int skip_reset)
+{
+    int shadow_page, play_status;
+    unsigned char *play_ptr;
+
+    if (m_midislic_busy)
+    {
+        return 0;
+    }
+    if (m_midislic_disk_mode && m_midislic_slice_count <= 0)
+    {
+        return 0;
+    }
+    if (!m_midislic_disk_mode && !MIDISLIC_IsStreamActive())
+    {
+        return 0;
+    }
+
+    if (m_midislic_nextbytes == 0)
+    {
+        MIDISLIC_CloseStream();
+        MIDISLIC_CloseTempCache();
+        m_midislic_disk_mode = 0;
+        return 0;
+    }
+
+    m_midislic_busy = 1;
+
+    shadow_page = m_midislic_activepage ^ 1;
+    play_ptr = (unsigned char *)MusicPtr + (shadow_page * m_mus_half_size);
+
+    if (skip_reset)
+    {
+        play_status = MIDI_HotSwapXmi(play_ptr);
+    }
+    else
+    {
+        play_status = MUSIC_PlaySong(play_ptr, MUSIC_PlayOnce);
+    }
+
+    if (play_status != MUSIC_Ok)
+    {
+        MIDISLIC_CloseStream();
+        MIDISLIC_CloseTempCache();
+        m_midislic_disk_mode = 0;
+        m_midislic_busy = 0;
+        return 0;
+    }
+
+    m_midislic_activepage = shadow_page;
+    MIDISLIC_PrefillShadowPage();
+
+    m_midislic_busy = 0;
+    return 1;
+}
+
+void MIDISLIC_UpdatePlaylist(void)
+{
+    if (m_midislic_busy || MusicToggle == 0)
+    {
+        return;
+    }
+    if (!m_midislic_disk_mode && !MIDISLIC_IsStreamActive())
+    {
+        return;
+    }
+    if (m_midislic_disk_mode && m_midislic_slice_count <= 0)
+    {
+        return;
+    }
+
+    if (!MUSIC_SongPlaying())
+    {
+        MIDISLIC_SwapPage(1);
+    }
+}
+
+void MIDISLIC_StopMusic(void)
+{
+    m_midislic_busy = 1;
+    MIDISLIC_CloseStream();
+    MIDISLIC_CloseTempCache();
+    m_midislic_disk_mode = 0;
+    m_midislic_activepage = 0;
+    m_midislic_nextbytes = 0;
+    MUSIC_StopSong();
+    m_midislic_busy = 0;
+}
+
+//----------------------------------------------------------------------------
+// - Sounds.c integration (may be placed before "playmusic" instead - FINISH -
+//----------------------------------------------------------------------------
 
 
 

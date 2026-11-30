@@ -30,10 +30,9 @@ darkcrafter774@gmail.com
 17. Navigate to D07_source again.
 18. Copy file "Prag586.h" as "Pragmas.h" (replace)
 19. Run file "Make.bat"
-20. Run file BG.bat
-21. Copy Duke07.exe and D07LQ2X.exe to the folder where your 
-    legally obtained copy of Duke Nukem 3D Atomic Edition 1.4
-    or 1.5 is placed
+20. Rename Duke3D.exe and D3DLQ.exe to Duke07.exe and D07LQ2X.exe,
+    copy them to the folder where your legally obtained copy of 
+    Duke Nukem 3D Atomic Edition 1.4 or 1.5 is placed.
 
 If there's an esoteric error like "this line is cursed", inspect
 ALL of your source files so that the final line MUST be EMPTY,
@@ -51,6 +50,12 @@ D07LQ2X.exe
 
 D07LQ2X is compiled for 386 including all C and asm refactored
 code, so that should run.
+===========================================================================
+v0.33 changes (November 30, 2026)
+1) Add ingame IMA/DVI ADPCM WAV support, with RAM consumption = file size;
+2) Add experimental way to stream it in game (from RAM only, UNUSED now):
+- try to rework it into a disk stream like the snd stream for ANM files;
+3) SWITCH from DOS4G to DOS32A memory extender!!!
 ===========================================================================
 v0.32 changes (November 28, 2026)
 1) Fix IMA/DVI ADPCM WAV 5bits:

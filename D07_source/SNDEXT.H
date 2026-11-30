@@ -75,6 +75,48 @@ typedef struct
 
 #pragma pack(pop)
 
+// === The ingame full-ram-load SFX ADPCM streaming structure - START  ===
+// UNUSED since the full RAM ADPCM playback is supported natively in Multivoc.
+// This one below can do it without modifying multivoc but at cost of some
+// stutters due to streaming from fully RAM loaded through small 8KB chunks.
+	/*    !!!That's why it's DISABLED starting with this line!!!
+// Needs as much RAM as it weights inside a GRP file or on a drive.
+
+// A page buffer size per voice for full-RAM loaded ADPCM streaming
+#define ADPCM_RAM_PAGE_SZ    4096   // Size in bytes
+
+typedef struct // Ingame runtime voice context for double-buffered streaming of RAM-cached DVI/IMA ADPCM SFX
+{
+    int active;                     // 1 if this voice slot is currently allocated and playing, 0 if free
+    int finishing;                  // Reserved state flag for tail-drain / multi-stage shutdown modes
+    int sound_num;                  // Duke3D sound ID (index into Sound[] array) owning this voice
+    int voice_handle;               // Active Multivoc voice token returned by MV_PlayRaw()
+    int active_page;                // Index of the half-buffer currently playing in DMA (0 or 1)
+    int priority;                   // Multivoc playback priority level (from soundpr[sound_num])
+    int pitchoffset;                // Multivoc pitch shift in cents (1200 cents = 1 octave)
+    int angle;                      // 3D panning angle relative to listener (0..31, reserved for 3D mix)
+    int distance;                   // 3D attenuation distance from listener (0..255, reserved for 3D mix)
+    long last_swap_clock;           // Engine totalclock (120 Hz) timestamp of the last page swap
+    long page_ticks;                // Duration of one decoded PCM page measured in 120 Hz engine ticks
+    long samples_played_acc;        // Fractional sample counter used for clock-driven ring synchronization
+    const unsigned char *data_ptr;  // Read cursor pointing into the compressed ADPCM payload in cache1d RAM
+    long bytes_rem;                 // Unread compressed payload bytes remaining in the ADPCM 'data' chunk
+    long sample_rate;               // Native source sample rate in Hz (e.g. 11025, 16000, 22050)
+    int adpcm_bits;                 // IMA ADPCM bit-depth per sample (2, 3, 4, or 5 bits)
+    int block_align;                // Byte size of one IMA ADPCM block (including its 4-byte header)
+    int block_pos;                  // Payload bytes consumed so far inside the current IMA block
+    int block_payload_size;         // Total compressed payload bytes per IMA block (block_align - 4)
+    int predictor;                  // Current 16-bit signed predicted PCM sample value (-32768..32767)
+    int step_index;                 // Current index into the 89-entry IMA step size lookup table (0..88)
+    int resample_acc;               // Bresenham-style accumulator for nearest-sample resampling to MixRate
+    unsigned int bit_buf;           // LSB-first bit-stream accumulator for sub-byte codes (2/3/5-bit modes)
+    int bit_cnt;                    // Number of valid unread bits currently sitting in bit_buf
+    int next_page_size;             // Valid PCM8 byte count pre-decoded into the standby lookahead page
+} adpcm_ram_voice_t;
+
+        */ //Close the "C" style comment since this line & enable all code below!!!
+// === The ingame full-ram-load SFX ADPCM streaming structure - FINISH ===
+
 // Public streaming API prototypes
 void FX_PlaySoundStream(const char *filename, char looped_flag);
 void FX_ServiceVocStream(void);
@@ -83,7 +125,10 @@ void soundstream(short num);
 void pausesound(int toggle);
 void pausesoundticks(long ticks);
 
-char FX_FullRAMLoad_ADPCM_DVI_WAV(long fp, long file_len, char **out_ptr, unsigned char *lock_ptr, long *out_size);
+int FX_PlayADPCMRamCached(const unsigned char *wav_ptr, long wav_len, short num,
+                          int pitchoffset, int angle, int distance, int priority);
+void FX_StopAllADPCMRamVoices(void);
+void FX_ShutdownADPCMRamPool(void);
 
 void FX_BatchConvertSoundsToADPCM(int target_bits);
 void FX_BatchConvertADPCMToPCM(int out_wav_mode); // 0 = VOC, 1 = PCM WAV

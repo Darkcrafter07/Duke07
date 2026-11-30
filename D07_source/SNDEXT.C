@@ -27,14 +27,14 @@ Prepared for public release: 03/21/2003 - Charlie Wiederhold, 3D Realms
 
 //=========================================================================
 // SNDEXT.C - Double-Buffered GRP audio streaming & ADPCM subsystem.
-// Aka "sounds.c extended". Plays long snd files with low RAM consumption,
-// and decodes compressed DVI/IMA ADPCM WAV SFX into Build cache1d memory.
+// Aka "sounds.c extended". Plays long cutscene streams from disk/GRP and
+// streams compressed DVI/IMA ADPCM WAV SFX directly from cache1d RAM.
 //**************************************************************************
 // MULTIVOC SAMPLING SPEED AND RATE-SCALE COMPENSATOR RULE [DO's & DON'Ts]
 //**************************************************************************
 // DON'T: DO NOT pass raw extracted file frequencies (e.g. 11025Hz, 8713Hz)
 //        directly into MV_PlayRaw() rate parameters.
-//        Multivoc's raw injection pathway lacks a container header parser 
+//        Multivoc's raw injection pathway lacks a container header parser
 //        and completely bypasses James Dose native Time Constant formula:
 //        samplespeed = 256000000L / (65536 - tc);
 //        Passing file-specific rates here directly warps the assembly
@@ -47,7 +47,7 @@ Prepared for public release: 03/21/2003 - Charlie Wiederhold, 3D Realms
 //        byte-for-byte to the core hardware mixer speed, forcing Multivoc
 //        interpolator step size to a surgical 1.0 integer ratio.
 //        This eliminates continuous pitch-shifting distortions,
-//        locks frequency natively.
+//        locks frequency natively, and keeps CON pitchoffset accurate.
 //
 //**************************************************************************
 // DVI / IMA ADPCM (FORMAT 0x0011) DECODER & CONTAINER RULES [DO's & DON'Ts]
@@ -57,9 +57,6 @@ Prepared for public release: 03/21/2003 - Charlie Wiederhold, 3D Realms
 //      extended 'fmt ' chunks plus 'fact', 'LIST', 'DISP' metadata tags.
 //    - Always scan chunks dynamically to extract real nBlockAlign,
 //      wBitsPerSample, nSamplesPerSec, and exact 'data' payload offset/size.
-//    - In Full-RAM loader, read sequentially forward after the 24-byte
-//      header probe; do NOT use klseek(..., SEEK_SET) backward jumps on GRP
-//      handles.
 //
 // 2. BLOCK HEADER, BIT-STREAM ACCUMULATOR & STEP TABLES (2, 3, 4, 5 BITS):
 //    - Every IMA ADPCM block starts with a 4-byte header:
@@ -74,27 +71,31 @@ Prepared for public release: 03/21/2003 - Charlie Wiederhold, 3D Realms
 //      * 2-bit: { -1, 2 }
 //      * 3-bit: { -1, -1, 1, 2 }
 //      * 4-bit: { -1, -1, -1, -1, 2, 4, 6, 8 }
-//      * 5-bit: { -1, -1, -1, -1, -1, -1, -1, -1, 1, 2, 4, 6, 8, 10, 12, 14 }
+//      * 5-bit: { -1, -1, -1, -1, -1, -1, -1, -1, 1, 2, 4, 6, 8, 10, 13, 16 }
 //
 // 3. ZERO-DROP PAGE BOUNDARIES & 1-TAP PASS-THROUGH FOR i486SX-25:
-//    - In double-buffered streaming, never discard unread tail bytes or
-//      remaining sub-byte bits when the 16KB PCM window fills mid-block;
-//      preserve adpcm_bit_buf / adpcm_bit_cnt across page swaps to prevent
-//      audio skipping ahead of video/animations.
+//    - In double-buffered streaming (both disk/GRP 16KB streams and RAM 4KB
+//      voice pages), never discard unread tail bytes or remaining sub-byte
+//      bits when a PCM page fills mid-block; preserve bit_buf / bit_cnt
+//      across page swaps to prevent audio skipping ahead.
 //    - Use 1-tap direct pass-through (unfiltered) with nearest-sample rate
 //      accumulation to MixRate. Avoids double-averaging muddiness with
 //      Multivoc/Sound Blaster hardware filters, preserves high-frequency
 //      clarity, and consumes near-zero CPU cycles on a 486SX-25.
 //
-// 4. TWO-PATHWAY SFX LOADING & EXTERNAL FILE PRIORITY:
-//    - Small SFX (< 12288 bytes) are pre-cached at level load inside
-//      premap.c -> getsound(), bypassing sounds.c -> loadsound().
-//    - Larger SFX (>= 12288 bytes) are loaded on demand inside loadsound().
+// 4. COMPRESSED IN-RAM SFX CACHING & NumVoices DOUBLE-BUFFER POOL (!UNUSED!)
+//    - Both premap.c -> getsound() (< 12288 B) and sounds.c -> loadsound()
+//      (>= 12288 B) load compressed 0x0011 ADPCM WAV files into Build cache1d
+//      as-is (no full-file PCM8 expansion in RAM, saving 2x-4x cache space).
 //    - Pass 0 instead of loadfromgrouponly to kopen4load() so loose WAV/VOC
 //      files in the game directory override GRP archive entries cleanly.
-//    - Both pathways intercept format 0x0011 and call
-//      FX_FullRAMLoad_ADPCM_DVI_WAV(), reconstructing a clean 44-byte RIFF
-//      PCM8 Mono WAV header in cache1d for native 3D panning and CON pitch.
+//    - At playback, sound() and xyzsound() detect format tag 0x0011 and call
+//      FX_PlayADPCMRamCached(), allocating a slot from a NumVoices-sized
+//      pool with two 4KB PCM8 pages per voice, serviced at 120 Hz via
+//      FX_ServiceVocStream() -> FX_ServiceADPCMRamVoices() using MV_PlayRaw().
+//    - Passing -1 as Multivoc callbackval prevents SoundCallBack() from
+//      corrupting Sound[num].num on 4KB page swaps; FX_ReleaseRAMVoice()
+//      decrements Sound[num].num and lock cleanly when playback finishes.
 //**************************************************************************
 
 #include <stdio.h>
@@ -608,6 +609,409 @@ static void FX_ServiceVocStream_ADPCM(int handle)
 
 
 
+
+
+// ----------------------********* UNUSED - START *********----------------------
+// UNUSED since the full RAM ADPCM playback is supported natively in Multivoc.
+// This one below can do it without modifying multivoc but at cost of some
+// stutters due to streaming from fully RAM loaded through small 8KB chunks.
+// Kept as a base to develop ingame SFX ADPCM streaming of LARGE files but
+// from the drive, not RAM. I'm not sure whether the regular snd stream functions
+// can be used for it, that's why. We'll have to add regular PCM WAV and VOC
+// support to in case it ever happens!
+	/*    !!!That's why it's DISABLED starting with this line!!!
+//===============================================================================
+//************** THE INGAME ADPCM FULL RAM LOAD FUNCTIONS - START ***************
+//***     An ADPCM compressed WAV file is loaded in RAM (cache1d) as is.      ***
+//***   Needs as much RAM as it weights inside a GRP file or on a drive.      ***
+//===============================================================================
+
+static adpcm_ram_voice_t *s_ram_voices = NULL;
+static unsigned char *s_ram_voice_buf = NULL;
+static unsigned char s_ram_pool_lock = 200;
+static int s_ram_voices_cap = 0;
+
+static int MV_EnsureADPCMRamPool(void)
+{
+    int target = (int)NumVoices;
+    long voices_bytes, bufs_bytes;
+
+    if (target < 1) target = 1;
+    if (target > 32) target = 32;
+
+    if (s_ram_voices != NULL && s_ram_voice_buf != NULL && s_ram_voices_cap == target)
+    {
+        return target;
+    }
+
+    voices_bytes = (long)target * (long)sizeof(adpcm_ram_voice_t);
+    bufs_bytes   = (long)target * 2L * (long)ADPCM_RAM_PAGE_SZ;
+
+    s_ram_pool_lock = 200;
+    if (s_ram_voices == NULL)
+    {
+        allocache((long *)&s_ram_voices, voices_bytes, &s_ram_pool_lock);
+        if (!s_ram_voices) return 0;
+    }
+    if (s_ram_voice_buf == NULL)
+    {
+        allocache((long *)&s_ram_voice_buf, bufs_bytes, &s_ram_pool_lock);
+        if (!s_ram_voice_buf) return 0;
+    }
+
+    memset(s_ram_voices, 0, (size_t)voices_bytes);
+    memset(s_ram_voice_buf, 128, (size_t)bufs_bytes);
+    s_ram_voices_cap = target;
+    return target;
+}
+
+static unsigned char *MV_GetRAMVoicePagePtr(int slot, int page)
+{
+    return s_ram_voice_buf + (((size_t)slot * 2U + (size_t)(page & 1)) * (size_t)ADPCM_RAM_PAGE_SZ);
+}
+
+static int MV_DecodeRAMVoicePage(adpcm_ram_voice_t *v, unsigned char *dst8)
+{
+    int out_samples = 0;
+    int bits = v->adpcm_bits;
+    int mask = (1 << bits) - 1;
+    int code, raw_smp;
+    unsigned char pcm8;
+
+    while (out_samples < ADPCM_RAM_PAGE_SZ)
+    {
+        while (v->bit_cnt >= bits && out_samples < ADPCM_RAM_PAGE_SZ)
+        {
+            code = (int)(v->bit_buf & mask);
+            v->bit_buf >>= bits;
+            v->bit_cnt -= bits;
+            raw_smp = (int)Decode_ADPCM_DVI_smp(code, bits, &v->predictor, &v->step_index);
+            if (raw_smp > 32512) raw_smp = 32512;
+            if (raw_smp < -32768) raw_smp = -32768;
+            pcm8 = (unsigned char)(((raw_smp + 128) >> 8) + 128);
+
+            v->resample_acc += (int)MixRate;
+            while (v->resample_acc >= (int)v->sample_rate && out_samples < ADPCM_RAM_PAGE_SZ)
+            {
+                dst8[out_samples++] = pcm8;
+                v->resample_acc -= (int)v->sample_rate;
+            }
+        }
+
+        if (out_samples >= ADPCM_RAM_PAGE_SZ) break;
+
+        if (v->block_pos >= v->block_payload_size && v->bit_cnt < bits)
+        {
+            if (v->bytes_rem < (long)v->block_align) break;
+            v->predictor = (int)(short)(*(v->data_ptr + 0) | (*(v->data_ptr + 1) << 8));
+            v->step_index = (int)(*(v->data_ptr + 2));
+            if (v->step_index < 0) v->step_index = 0;
+            if (v->step_index > 88) v->step_index = 88;
+            v->data_ptr += 4;
+            v->bytes_rem -= 4;
+            v->block_pos = 0;
+            v->block_payload_size = v->block_align - 4;
+            v->bit_buf = 0;
+            v->bit_cnt = 0;
+
+            raw_smp = v->predictor;
+            if (raw_smp > 32512) raw_smp = 32512;
+            if (raw_smp < -32768) raw_smp = -32768;
+            pcm8 = (unsigned char)(((raw_smp + 128) >> 8) + 128);
+
+            v->resample_acc += (int)MixRate;
+            while (v->resample_acc >= (int)v->sample_rate && out_samples < ADPCM_RAM_PAGE_SZ)
+            {
+                dst8[out_samples++] = pcm8;
+                v->resample_acc -= (int)v->sample_rate;
+            }
+            continue;
+        }
+
+        if (v->block_pos < v->block_payload_size && v->bytes_rem > 0)
+        {
+            v->bit_buf |= ((unsigned int)(*v->data_ptr)) << v->bit_cnt;
+            v->bit_cnt += 8;
+            v->data_ptr++;
+            v->bytes_rem--;
+            v->block_pos++;
+        }
+        else
+        {
+            break;
+        }
+    }
+
+    return out_samples;
+}
+
+int FX_PlayADPCMRamCached(const unsigned char *wav_ptr, long wav_len, short num,
+                          int pitchoffset, int angle, int distance, int priority)
+{
+    int i, limit, slot = -1, scan_pos, first_sz;
+    int block_align, bits;
+    long sample_rate, data_off = 0, data_sz = 0;
+    unsigned char *page0;
+    unsigned char *page1;
+    adpcm_ram_voice_t *v;
+
+    if (!wav_ptr || wav_len <= 44) return -1;
+    if (memcmp(wav_ptr, "RIFF", 4) != 0 || memcmp(wav_ptr + 8, "WAVE", 4) != 0) return -1;
+    if (*(const unsigned short *)(wav_ptr + 20) != 0x0011) return -1;
+
+    limit = MV_EnsureADPCMRamPool();
+    if (limit <= 0) return -1;
+
+    sample_rate = *(const long *)(wav_ptr + 24);
+    block_align = (int)(*(const unsigned short *)(wav_ptr + 32));
+    bits        = (int)(*(const unsigned short *)(wav_ptr + 34));
+    if (bits < 2 || bits > 5) bits = 4;
+    if (sample_rate <= 0) sample_rate = 11025;
+    if (block_align <= 4 || block_align > 8192) return -1;
+
+    // Scan RIFF chunks dynamically to locate the 'data' payload
+    for (scan_pos = 12; (scan_pos + 8) <= wav_len && scan_pos < 512; scan_pos++)
+    {
+        if (wav_ptr[scan_pos + 0] == 'd' && wav_ptr[scan_pos + 1] == 'a' &&
+            wav_ptr[scan_pos + 2] == 't' && wav_ptr[scan_pos + 3] == 'a')
+        {
+            data_sz  = *(const long *)(wav_ptr + scan_pos + 4);
+            data_off = scan_pos + 8;
+            break;
+        }
+    }
+    if (data_off <= 0 || data_sz <= 4 || data_off >= wav_len) return -1;
+    if ((data_off + data_sz) > wav_len)
+    {
+        data_sz = wav_len - data_off;
+    }
+
+    // Stop previous active playback of the same sound ID cleanly
+    FX_StopADPCMRamSound(num);
+
+    // Find a free voice slot within the NumVoices-sized pool
+    for (i = 0; i < limit; i++)
+    {
+        if (!s_ram_voices[i].active)
+        {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) return -1;
+
+    v = &s_ram_voices[slot];
+    memset(v, 0, sizeof(adpcm_ram_voice_t));
+    v->active       = 1;
+    v->sound_num    = num;
+    v->priority     = priority;
+    v->pitchoffset  = pitchoffset;
+    v->angle        = angle;
+    v->distance     = distance;
+    v->data_ptr     = wav_ptr + data_off;
+    v->bytes_rem    = data_sz;
+    v->sample_rate  = sample_rate;
+    v->adpcm_bits   = bits;
+    v->block_align  = block_align;
+
+    page0 = MV_GetRAMVoicePagePtr(slot, 0);
+    page1 = MV_GetRAMVoicePagePtr(slot, 1);
+    memset(page0, 128, ADPCM_RAM_PAGE_SZ * 2);
+
+    // Decode page 0 (plays immediately) and pre-decode page 1 (lookahead)
+    first_sz = MV_DecodeRAMVoicePage(v, page0);
+    if (first_sz <= 0)
+    {
+        v->active = 0;
+        return -1;
+    }
+    v->next_page_size = MV_DecodeRAMVoicePage(v, page1);
+    v->active_page    = 0;
+
+    v->voice_handle = MV_PlayRaw((char *)page0, first_sz, MixRate,
+                                 pitchoffset, LOUDESTVOLUME, LOUDESTVOLUME, LOUDESTVOLUME,
+                                 priority, -1);
+    if (v->voice_handle <= FX_Ok)
+    {
+        v->active = 0;
+        return -1;
+    }
+    return v->voice_handle;
+}
+
+static void FX_ReleaseRAMVoice(adpcm_ram_voice_t *v)
+{
+    int snum;
+    if (!v || !v->active) return;
+
+    snum = v->sound_num;
+    v->active = 0;
+
+    if (snum >= 0 && snum < NUM_SOUNDS)
+    {
+        if (Sound[snum].num > 0) Sound[snum].num--;
+        if (Sound[snum].lock > 200) Sound[snum].lock--;
+    }
+}
+
+// Exact fixed-point (16.16, 65536 = 1.0x) pitch multiplier for Multivoc cents (1200 = 1 octave)
+static long MV_CalcPitchScale16(int pitchoffset)
+{
+    int octaves, rem, semi, frac;
+    long scale, s0, s1;
+    // 2^(n/12) * 65536 for n = 0..12 semitones
+    static const long semi_tab[13] =
+    {
+        65536L, 69433L, 73562L, 77936L, 82570L, 87480L,
+        92682L, 98193L, 104032L, 110218L, 116772L, 123715L, 131072L
+    };
+
+
+    if (pitchoffset == 0) return 65536L;
+
+    octaves = pitchoffset / 1200;
+    rem     = pitchoffset % 1200;
+    if (rem < 0)
+    {
+        rem += 1200;
+        octaves--;
+    }
+
+    semi = rem / 100;   // 0..11
+    frac = rem % 100;   // 0..99 cents within semitone
+    s0 = semi_tab[semi];
+    s1 = semi_tab[semi + 1];
+    scale = s0 + (((s1 - s0) * (long)frac) / 100L);
+
+    if (octaves > 0)
+    {
+        if (octaves > 4) octaves = 4;
+        scale <<= octaves;
+    }
+    else if (octaves < 0)
+    {
+        if (octaves < -4) octaves = -4;
+        scale >>= (-octaves);
+    }
+
+    return (scale < 1024L) ? 1024L : scale;
+}
+
+static void FX_ServiceADPCMRamVoices(void)
+{
+    int i, play_page, dec_page;
+    unsigned char *play_ptr;
+    unsigned char *dec_ptr;
+    adpcm_ram_voice_t *v;
+
+    if (!s_ram_voices || !s_ram_voice_buf || s_ram_voices_cap <= 0)
+    {
+        return;
+    }
+
+    for (i = 0; i < s_ram_voices_cap; i++)
+    {
+        v = &s_ram_voices[i];
+        if (!v->active)
+        {
+            continue;
+        }
+
+        // Wait until Multivoc finishes playing the current 4KB page
+        if (MV_VoicePlaying(v->voice_handle) != 0)
+        {
+            continue;
+        }
+
+        // No more pre-decoded samples: release slot cleanly
+        if (v->next_page_size <= 0)
+        {
+            FX_ReleaseRAMVoice(v);
+            continue;
+        }
+
+        play_page = v->active_page ^ 1;
+        dec_page  = play_page ^ 1;
+        play_ptr  = MV_GetRAMVoicePagePtr(i, play_page);
+        dec_ptr   = MV_GetRAMVoicePagePtr(i, dec_page);
+
+        // Immediately start the pre-decoded lookahead page with exact pitchoffset
+        v->voice_handle = MV_PlayRaw((char *)play_ptr, v->next_page_size, MixRate,
+                                     v->pitchoffset, LOUDESTVOLUME, LOUDESTVOLUME, LOUDESTVOLUME,
+                                     v->priority, -1);
+        v->active_page = play_page;
+
+        if (v->voice_handle <= FX_Ok)
+        {
+            FX_ReleaseRAMVoice(v);
+            continue;
+        }
+
+        // Decode next page in background into the non-playing half-buffer
+        memset(dec_ptr, 128, ADPCM_RAM_PAGE_SZ);
+        v->next_page_size = MV_DecodeRAMVoicePage(v, dec_ptr);
+    }
+}
+
+void FX_StopADPCMRamSound(short num)
+{
+    int i;
+    if (!s_ram_voices || s_ram_voices_cap <= 0) return;
+
+    for (i = 0; i < s_ram_voices_cap; i++)
+    {
+        if (s_ram_voices[i].active && s_ram_voices[i].sound_num == num)
+        {
+            MV_Kill(s_ram_voices[i].voice_handle);
+            FX_ReleaseRAMVoice(&s_ram_voices[i]);
+        }
+    }
+}
+
+// Must be called under all "FX_StopAllSounds" calls
+void FX_StopAllADPCMRamVoices(void)
+{
+    int i;
+    if (!s_ram_voices || s_ram_voices_cap <= 0) return;
+
+    for (i = 0; i < s_ram_voices_cap; i++)
+    {
+        if (s_ram_voices[i].active)
+        {
+            MV_Kill(s_ram_voices[i].voice_handle);
+            FX_ReleaseRAMVoice(&s_ram_voices[i]);
+        }
+    }
+}
+
+void FX_ShutdownADPCMRamPool(void)
+{
+    FX_StopAllADPCMRamVoices();
+    if (s_ram_voices != NULL)
+    {
+        free(s_ram_voices);
+        s_ram_voices = NULL;
+    }
+    if (s_ram_voice_buf != NULL)
+    {
+        free(s_ram_voice_buf);
+        s_ram_voice_buf = NULL;
+    }
+    s_ram_voices_cap = 0;
+}
+
+//===============================================================================
+//************** THE INGAME ADPCM FULL RAM LOAD FUNCTIONS - FINISH **************
+//===============================================================================
+
+	*/ //Close the "C" style comment since this line & enable all code below!!!
+// ----------------------********* UNUSED - FINISH *********---------------------
+
+
+
+
+
+
 //===============================================================================
 // Container and format detector - execute it strictly ONCE on track start
 //===============================================================================
@@ -761,11 +1165,16 @@ static int MV_DecompressPage(sound_stream_t *ctx, unsigned char *output_buffer8,
 //===============================================================================
 // FX_ServiceVocStream() - Background streaming service for double-buffered audio
 //===============================================================================
+
+//	// In case implemented for the ingame SFX must be called in game.c, "moveloop" after "getpackets();"
+//	// if (!isplayinganmsnd) FX_ServiceVocStream();     // must NOT be called in game.c while ANM is played
 void FX_ServiceVocStream(void)
 {
     // COMPACT C89/C99 VARIABLES ALLOCATION BLOCK AT THE TOP
     int shadow_page, handle, next_page;
     long bytes_to_read, bytes_read;
+
+    //	//FX_ServiceADPCMRamVoices(); // to play ingame SFX ADPCM, DISABLED, unimplemented yet
 
     if (!audio_stream_active || sound_stream_ctx == NULL || !sound_stream_ctx->playing)
     {
@@ -1055,220 +1464,6 @@ void soundstream(short num)
         audio_stream_active = 1;
     }
 }
-
-//-----------------------------------------------------------------------------
-//************** NON-STREAMING FULL RAM LOAD FUNCTIONS - START ****************
-//=============================================================================
-// FX_FullRAMLoad_ADPCM_DVI_WAV - standalone DVI/IMA ADPCM WAV -> PCM8 WAV.
-// Uses standard Build fp (kopen4load/kread) and engine cache (allocache).
-// Does NOT stream! Requires loading an entire file in RAM like regular
-// Duke3D functions! Made to add ADPCM IMA/DVI support to all sound files.
-//=============================================================================
-//-----------------------------------------------------------------------------
-#define WAV_PROBE_LEN 64
-char FX_FullRAMLoad_ADPCM_DVI_WAV(long fp, long file_len, char **out_ptr, unsigned char *lock_ptr, long *out_size)
-{
-    int fmt_found, block_align, bits, mask, bit_cnt;
-    int predictor, step_index, code;
-    unsigned int bit_buf;
-    long b, pos, data_offset, data_size;
-    long sample_rate, total_blocks, samples_per_block;
-    long total_samples, alloc_size, out_pos, payload_bytes, byte_idx;
-    short smp;
-    char blk_lock;
-    unsigned char *wav_buf;
-    unsigned char *pcm_dst;
-    unsigned char *blk_buf;
-    unsigned char probe[WAV_PROBE_LEN];
-
-    if (file_len <= 44)
-    {
-        //sprintf(s_adpcm_last_err, "FAIL_LEN: %ld", file_len);
-        return 0;
-    }
-
-    // First 24 bytes are already read in "loadsound" / "getsound" (RIFF[12] + "fmt "[4] + fmt_size[4] + fmt_tag[2] + channels[2]).
-    // Read the remaining 12 bytes of the standard fmt-chunk sequentially without "klseek".
-    if (kread(fp, probe, 12) != 12)
-    {
-        //sprintf(s_adpcm_last_err, "FAIL0: kread fmt tail");
-        return 0;
-    }
-
-    sample_rate = (long)(*(probe + 0) | (*(probe + 1) << 8) | (*(probe + 2) << 16) | ((long)*(probe + 3) << 24));
-    block_align = (int)(*(probe + 8) | (*(probe + 9) << 8));
-    bits        = (int)(*(probe + 10) | (*(probe + 11) << 8));
-    fmt_found   = 1;
-
-    // We are now at byte offset 36 from the start of the file.
-    // Locate the 'data' chunk using a 2-byte sliding window read.
-    pos = 36;
-    data_offset = 0;
-    data_size = 0;
-
-    while ((pos + 8) <= file_len)
-    {
-        if (kread(fp, probe, 2) != 2)
-        {
-            break;
-        }
-        pos += 2;
-
-        if (*(probe + 0) == 'd' && *(probe + 1) == 'a')
-        {
-            if (kread(fp, probe + 2, 6) == 6)
-            {
-                pos += 6;
-                if (*(probe + 2) == 't' && *(probe + 3) == 'a')
-                {
-                    data_size = (long)(*(probe + 4) | (*(probe + 5) << 8) |
-                                      (*(probe + 6) << 16) | ((long)*(probe + 7) << 24));
-                    data_offset = pos;
-                    break;
-                }
-            }
-        }
-        if (pos > 512)
-        {
-            break;
-        }
-    }
-
-    if (!fmt_found || data_offset <= 0 || data_size <= 4 || block_align <= 4 || block_align > 8192)
-    {
-        //sprintf(s_adpcm_last_err, "FAIL1: doff=%ld dsz=%ld ba=%d bits=%d", data_offset, data_size, block_align, bits);
-        return 0;
-    }
-
-    // Validate bit-depth (supports 2, 3, 4, and 5 bits/sample DVI/IMA ADPCM)
-    if (bits < 2 || bits > 5) bits = 4;
-    if (sample_rate <= 0) sample_rate = 11025;
-    mask = (1 << bits) - 1;
-
-    // Compute exact sample count per block across all supported bit-depths
-    samples_per_block = 1L + (((long)(block_align - 4) * 8L) / (long)bits);
-    total_blocks      = data_size / (long)block_align;
-
-    if (total_blocks <= 0)
-    {
-        //sprintf(s_adpcm_last_err, "FAIL1B: blks=%ld", total_blocks);
-        return 0;
-    }
-
-    total_samples = total_blocks * samples_per_block;
-    alloc_size    = 44L + total_samples;
-
-    // Allocate single-block temporary scratch buffer in Build cache1d
-    blk_buf = NULL;
-    blk_lock = 200;
-    allocache((long *)&blk_buf, (long)block_align, &blk_lock);
-
-    if (blk_buf == NULL)
-    {
-        //sprintf(s_adpcm_last_err, "FAIL2A: blk_buf NULL");
-        return 0;
-    }
-
-    // Allocate destination PCM8 WAV buffer in Build cache1d
-    *lock_ptr = 200;
-    allocache((long *)out_ptr, alloc_size, lock_ptr);
-
-    if (*out_ptr == NULL)
-    {
-        blk_lock = 1;
-        //sprintf(s_adpcm_last_err, "FAIL2B: out_ptr NULL sz=%ld", alloc_size);
-        return 0;
-    }
-
-    wav_buf = (unsigned char *)(*out_ptr);
-    pcm_dst = wav_buf + 44;
-
-    out_pos = 0;
-
-    // Decode all IMA ADPCM blocks sequentially using a register-friendly bit accumulator
-    for (b = 0; b < total_blocks; b++)
-    {
-        if (kread(fp, blk_buf, (long)block_align) != (long)block_align)
-        {
-            break;
-        }
-
-        // Parse 4-byte block header: int16 initial predictor, uint8 initial step_index, uint8 reserved
-        predictor  = (int)(short)(*(blk_buf + 0) | (*(blk_buf + 1) << 8));
-        step_index = (int)(*(blk_buf + 2));
-        if (step_index < 0)  step_index = 0;
-        if (step_index > 88) step_index = 88;
-
-        // Emit 1st sample directly from the block header (1-tap pass-through, unfiltered)
-        if (predictor > 32512)  predictor = 32512;
-        if (predictor < -32768) predictor = -32768;
-        *(pcm_dst + out_pos) = (unsigned char)(((predictor + 128) >> 8) + 128);
-        out_pos++;
-
-        // Reset bit-stream accumulator at the start of each byte-aligned block payload
-        bit_buf = 0;
-        bit_cnt = 0;
-
-        payload_bytes = (long)block_align - 4L;
-        for (byte_idx = 0; byte_idx < payload_bytes; byte_idx++)
-        {
-            // Shift next 8 compressed bits into the LSB-first accumulator
-            bit_buf |= ((unsigned int)(*(blk_buf + 4 + byte_idx))) << bit_cnt;
-            bit_cnt += 8;
-
-            while (bit_cnt >= bits)
-            {
-                code = (int)(bit_buf & mask);
-                bit_buf >>= bits;
-                bit_cnt -= bits;
-
-                // Decode sample and quantize 16-bit signed PCM to 8-bit unsigned PCM (unfiltered)
-                smp = Decode_ADPCM_DVI_smp(code, bits, &predictor, &step_index);
-                if (smp > 32512)  smp = 32512;
-                if (smp < -32768) smp = -32768;
-                *(pcm_dst + out_pos) = (unsigned char)((((int)smp + 128) >> 8) + 128);
-                out_pos++;
-            }
-        }
-    }
-
-    // Unlock temporary single-block scratch buffer
-    blk_lock = 1;
-
-    if (out_pos <= 0)
-    {
-        *lock_ptr = 1;
-        //sprintf(s_adpcm_last_err, "FAIL3: out_pos=0");
-        return 0;
-    }
-
-    // Reconstruct standard 44-byte RIFF PCM 8-bit Mono WAV header at native sample_rate
-    memset(wav_buf, 0, 44);
-    memcpy(wav_buf + 0,  "RIFF", 4);
-    *(unsigned long *)(wav_buf + 4)  = 36UL + (unsigned long)out_pos;
-    memcpy(wav_buf + 8,  "WAVE", 4);
-    memcpy(wav_buf + 12, "fmt ", 4);
-    *(unsigned long *)(wav_buf + 16) = 16UL;
-    *(unsigned short *)(wav_buf + 20) = 1;
-    *(unsigned short *)(wav_buf + 22) = 1;
-    *(unsigned long *)(wav_buf + 24) = (unsigned long)sample_rate;
-    *(unsigned long *)(wav_buf + 28) = (unsigned long)sample_rate;
-    *(unsigned short *)(wav_buf + 32) = 1;
-    *(unsigned short *)(wav_buf + 34) = 8;
-    memcpy(wav_buf + 36, "data", 4);
-    *(unsigned long *)(wav_buf + 40) = (unsigned long)out_pos;
-
-    *out_size = 44L + out_pos;
-
-    //sprintf(s_adpcm_last_err, "OK: sz=%ld rate=%ld", *out_size, sample_rate);
-
-    return 1;
-}
-
-//************** NON-STREAMING FULL RAM LOAD FUNCTIONS - FINISH ***************
-//-----------------------------------------------------------------------------
-
-
 
 //=============================================================================
 // Low-level hardware DSP control for Sound Blaster with precise config routing

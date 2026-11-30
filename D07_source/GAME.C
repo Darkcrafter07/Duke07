@@ -118,6 +118,9 @@ long midslicesize_kb = 0; // Set via /MIDSLICESIZE# (in KB, 0 = auto)
 extern int cnv_adpcm_bits; // declared in sndext.c
 extern int cnv_pcm_mode;   // declared in sndext.c
 
+// Sound stream related stuff
+extern char isplayinganmsnd;
+
 void timerhandler()
 {
     totalclock++;
@@ -8314,7 +8317,6 @@ void main(int argc,char **argv)
             continue;
         }
 
-        if ((totalclock & 31) == 0) MIDISLIC_UpdatePlaylist(); // Update Low-Ram MIDI streaming each 31st tick (1/4th of a second)
         cheats();
         nonsharedkeys();
 
@@ -8656,6 +8658,12 @@ char moveloop()
         while (fakemovefifoplc < movefifoend[myconnectindex]) fakedomovethings();
 
     getpackets();
+
+
+    // DISABLED because not implemented yet. The idea is to stream ingame SFX
+    // if (!isplayinganmsnd)       FX_ServiceVocStream();     // must NOT be called in game.c while ANM is played
+
+    if ((totalclock & 31) == 0) MIDISLIC_UpdatePlaylist(); // Update Low-Ram MIDI streaming each 31st tick (1/4th of a second)
 
     if (numplayers < 2) bufferjitter = 0;
     while (movefifoend[myconnectindex]-movefifoplc > bufferjitter)

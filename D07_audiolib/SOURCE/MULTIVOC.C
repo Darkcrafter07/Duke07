@@ -69,35 +69,34 @@ static signed short MV_VolumeTable[ 63 + 1 ][ 256 ];
 //static Pan MV_PanTable[ MV_NumPanPositions ][ MV_MaxVolume + 1 ];
 static Pan MV_PanTable[ MV_NumPanPositions ][ 63 + 1 ];
 
-int MV_Installed   = FALSE;
-int MV_SoundCard   = SoundBlaster;
-int MV_TotalVolume = MV_MaxTotalVolume;
-int MV_MaxVoices   = 1;
-int MV_Recording;
+static int MV_Installed   = FALSE;
+static int MV_SoundCard   = SoundBlaster;
+static int MV_TotalVolume = MV_MaxTotalVolume;
+static int MV_MaxVoices   = 1;
+static int MV_Recording;
 
-int MV_BufferSize = MixBufferSize;
-int MV_BufferLength;
+static int MV_BufferSize = MixBufferSize;
+static int MV_BufferLength;
 
-int MV_NumberOfBuffers = NumberOfBuffers;
+static int MV_NumberOfBuffers = NumberOfBuffers;
 
-int MV_MixMode    = MONO_8BIT;
-int MV_Channels   = 1;
-int MV_Bits       = 8;
+static int MV_MixMode    = MONO_8BIT;
+static int MV_Channels   = 1;
+static int MV_Bits       = 8;
 
-int MV_Silence    = SILENCE_8BIT;
-int MV_SwapLeftRight = FALSE;
+static int MV_Silence    = SILENCE_8BIT;
+static int MV_SwapLeftRight = FALSE;
 
-int MV_RequestedMixRate;
-int MV_MixRate;
+static int MV_RequestedMixRate;
+static int MV_MixRate;
 
-int MV_DMAChannel = -1;
-int MV_BuffShift;
+static int MV_DMAChannel = -1;
+static int MV_BuffShift;
 
-int MV_TotalMemory;
+static int MV_TotalMemory;
 
-
-int MV_BufferDescriptor;
-int MV_BufferEmpty[ NumberOfBuffers ];
+static int   MV_BufferDescriptor;
+static int   MV_BufferEmpty[ NumberOfBuffers ];
 char *MV_MixBuffer[ NumberOfBuffers + 1 ];
 
 static VoiceNode *MV_Voices = NULL;
@@ -105,14 +104,14 @@ static VoiceNode *MV_Voices = NULL;
 static volatile VoiceNode VoiceList;
 static volatile VoiceNode VoicePool;
 
-int MV_MixPage      = 0;
-int MV_VoiceHandle  = MV_MinVoiceHandle;
+static volatile int MV_MixPage = 0;
+static int MV_VoiceHandle  = MV_MinVoiceHandle;
 
 static void ( *MV_CallBackFunc )( unsigned long ) = NULL;
 static void ( *MV_RecordFunc )( char *ptr, int length ) = NULL;
 static void ( *MV_MixFunction )( VoiceNode *voice, int buffer );
 
-int MV_MaxVolume = 63;
+static int MV_MaxVolume = 63;
 
 char  *MV_HarshClipTable;
 char  *MV_MixDestination;
@@ -970,6 +969,276 @@ playbackstatus MV_GetNextWAVBlock
 
 
 /*---------------------------------------------------------------------
+   Function: MV_DecodeADPCMDVISample
+
+   Decodes a single 2/3/4/5-bit DVI/IMA ADPCM code into a 16-bit sample.
+---------------------------------------------------------------------*/
+
+static const int stepSizADPCMTabDVI[ 89 ] =
+   {
+   7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+   50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+   253, 279, 307, 337, 371, 408, 449, 494, 544, 599, 658, 724, 796, 876, 963,
+   1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+   3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+   12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+   };
+
+static const int idxAdjADPCMTabDVI2b[] = { -1, 2 };
+static const int idxAdjADPCMTabDVI3b[] = { -1, -1, 1, 2 };
+static const int idxAdjADPCMTabDVI4b[] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+static const int idxAdjADPCMTabDVI5b[] = { -1, -1, -1, -1, -1, -1, -1, -1,
+                                            1,  2,  4,  6,  8, 10, 13, 16 };
+
+static short MV_DecodeADPCMDVISample
+   (
+   int code,
+   int bits,
+   int *predictor,
+   int *step_index
+   )
+
+   {
+   int i;
+   int step;
+   int vpdiff;
+   int sign_mask;
+   int mag_mask;
+   int sign;
+   int magnitude;
+
+   sign_mask = 1 << ( bits - 1 );
+   mag_mask  = sign_mask - 1;
+
+   step      = stepSizADPCMTabDVI[ *step_index ];
+   sign      = code & sign_mask;
+   magnitude = code & mag_mask;
+
+   vpdiff = 0;
+   for( i = bits - 2; i >= 0; i-- )
+      {
+      if ( magnitude & ( 1 << i ) )
+         {
+         vpdiff += ( step >> ( ( bits - 2 ) - i ) );
+         }
+      }
+   vpdiff += ( step >> ( bits - 1 ) );
+
+   if ( sign )
+      {
+      *predictor -= vpdiff;
+      if ( *predictor < -32768 ) *predictor = -32768;
+      }
+   else
+      {
+      *predictor += vpdiff;
+      if ( *predictor > 32767 ) *predictor = 32767;
+      }
+
+   if ( bits == 2 )      *step_index += idxAdjADPCMTabDVI2b[ magnitude & 1 ];
+   else if ( bits == 3 ) *step_index += idxAdjADPCMTabDVI3b[ magnitude & 3 ];
+   else if ( bits == 4 ) *step_index += idxAdjADPCMTabDVI4b[ magnitude & 7 ];
+   else                  *step_index += idxAdjADPCMTabDVI5b[ magnitude & 15 ];
+
+   if ( *step_index < 0 )  *step_index = 0;
+   if ( *step_index > 88 ) *step_index = 88;
+
+   return( ( short )( *predictor ) );
+   }
+
+/*---------------------------------------------------------------------
+   Function: MV_EmitADPCMSample
+
+   Writes a decoded 16-bit PCM sample into voice->adpcm_buf in either
+   8-bit unsigned or 16-bit signed mixer format.
+---------------------------------------------------------------------*/
+static void MV_EmitADPCMSample
+   (
+   VoiceNode *voice,
+   int sample16,
+   int *out_samples
+   )
+
+   {
+   if ( voice->adpcm_out_bits == 16 )
+      {
+      ( ( signed short * )voice->adpcm_buf )[ *out_samples ] = ( signed short )sample16;
+      }
+   else
+      {
+      voice->adpcm_buf[ *out_samples ] = ( unsigned char )( ( sample16 + 32768 ) >> 8 );
+      }
+   ( *out_samples )++;
+   }
+
+/*---------------------------------------------------------------------
+   Function: MV_GetNextADPCMBlock
+
+   Decodes the next page of 2/3/4/5-bit IMA/DVI ADPCM samples inside IRQ.
+---------------------------------------------------------------------*/
+playbackstatus MV_GetNextADPCMBlock
+   (
+   VoiceNode *voice
+   )
+
+   {
+   int            out_samples;
+   int            bits;
+   int            mask;
+   int            code;
+   int            block_payload;
+   int            looped_once;
+   short          sample_calced;
+   unsigned char  byte_val;
+   unsigned char *dst8;
+   signed short  *dst16;
+   int            out_bits;
+
+   if ( ( voice == NULL ) || ( voice->adpcm_data_start == NULL ) ||
+        ( voice->adpcm_data_size == 0 ) )
+      {
+      if ( voice != NULL )
+         {
+         voice->Playing = FALSE;
+         }
+      return( NoMoreData );
+      }
+
+   out_samples = 0;
+   looped_once = 0;
+   out_bits    = ( int )voice->adpcm_out_bits;
+   dst8        = voice->adpcm_buf;
+   dst16       = ( signed short * )voice->adpcm_buf;
+
+   bits = voice->adpcm_bits;
+   if ( ( bits < 2 ) || ( bits > 5 ) )
+      {
+      bits = 4;
+      }
+   mask = ( 1 << bits ) - 1;
+
+   while( out_samples < ADPCM_PAGE_SAMPLES )
+      {
+      /* 1. Flush any leftover bits from previous page's accumulator first */
+      while( ( voice->adpcm_bit_cnt >= bits ) && ( out_samples < ADPCM_PAGE_SAMPLES ) )
+         {
+         code = ( int )( voice->adpcm_bit_buf & mask );
+         voice->adpcm_bit_buf >>= bits;
+         voice->adpcm_bit_cnt -= bits;
+
+         sample_calced = MV_DecodeADPCMDVISample( code, bits,
+            &voice->adpcm_predictor, &voice->adpcm_step_index );
+
+         if ( out_bits == 16 )
+            {
+            dst16[ out_samples++ ] = sample_calced;
+            }
+         else
+            {
+            dst8[ out_samples++ ] = ( unsigned char )( ( ( int )sample_calced + 32768 ) >> 8 );
+            }
+         }
+
+      if ( out_samples >= ADPCM_PAGE_SAMPLES )
+         {
+         break;
+         }
+
+      /* 2. Check if current IMA block ended and start a new block */
+      if ( ( voice->adpcm_block_align > 4 ) &&
+           ( voice->adpcm_block_pos >= voice->adpcm_block_payload_size ) )
+         {
+         if ( voice->adpcm_remaining_bytes < ( unsigned long )voice->adpcm_block_align )
+            {
+            if ( ( voice->LoopStart != NULL ) && ( !looped_once ) )
+               {
+               looped_once                  = 1;
+               voice->adpcm_src             = voice->adpcm_data_start;
+               voice->adpcm_remaining_bytes = voice->adpcm_data_size;
+               voice->adpcm_block_pos       = voice->adpcm_block_payload_size;
+               voice->adpcm_bit_buf         = 0;
+               voice->adpcm_bit_cnt         = 0;
+               continue;
+               }
+            voice->adpcm_remaining_bytes = 0;
+            break;
+            }
+
+         /* Read 4-byte IMA block header: int16 predictor (LE), uint8 step_index, uint8 reserved */
+         voice->adpcm_predictor  = ( int )( short )( ( unsigned int )( *( voice->adpcm_src + 0 ) ) |
+                                   ( ( unsigned int )( *( voice->adpcm_src + 1 ) ) << 8 ) );
+         voice->adpcm_step_index = ( int )( *( voice->adpcm_src + 2 ) );
+         if ( voice->adpcm_step_index < 0 )  voice->adpcm_step_index = 0;
+         if ( voice->adpcm_step_index > 88 ) voice->adpcm_step_index = 88;
+
+         block_payload                   = voice->adpcm_block_align - 4;
+         voice->adpcm_src               += 4;
+         voice->adpcm_remaining_bytes   -= 4;
+         voice->adpcm_block_pos          = 0;
+         voice->adpcm_block_payload_size = block_payload;
+
+         /* Reset bit-stream accumulator at start of each byte-aligned block payload */
+         voice->adpcm_bit_buf = 0;
+         voice->adpcm_bit_cnt = 0;
+
+         /* Emit 1st sample stored directly in block header */
+         if ( out_bits == 16 )
+            {
+            dst16[ out_samples++ ] = ( signed short )voice->adpcm_predictor;
+            }
+         else
+            {
+            dst8[ out_samples++ ] = ( unsigned char )( ( voice->adpcm_predictor + 32768 ) >> 8 );
+            }
+         continue;
+         }
+
+      /* 3. Pull next compressed byte from RAM */
+      if ( voice->adpcm_remaining_bytes == 0 )
+         {
+         if ( ( voice->LoopStart != NULL ) && ( !looped_once ) )
+            {
+            looped_once                  = 1;
+            voice->adpcm_src             = voice->adpcm_data_start;
+            voice->adpcm_remaining_bytes = voice->adpcm_data_size;
+            voice->adpcm_block_pos       = voice->adpcm_block_payload_size;
+            voice->adpcm_bit_buf         = 0;
+            voice->adpcm_bit_cnt         = 0;
+            continue;
+            }
+         break;
+         }
+
+      byte_val = *voice->adpcm_src++;
+      voice->adpcm_remaining_bytes--;
+      if ( voice->adpcm_block_align > 4 )
+         {
+         voice->adpcm_block_pos++;
+         }
+
+      voice->adpcm_bit_buf |= ( ( unsigned int )byte_val ) << voice->adpcm_bit_cnt;
+      voice->adpcm_bit_cnt += 8;
+      }
+
+   if ( out_samples == 0 )
+      {
+      voice->Playing = FALSE;
+      return( NoMoreData );
+      }
+
+   voice->sound     = ( char * )voice->adpcm_buf;
+   voice->position -= voice->length;
+   if ( voice->position >= ( ( unsigned long )out_samples << 16 ) )
+      {
+      voice->position = 0;
+      }
+   voice->length    = ( unsigned long )out_samples << 16;
+
+   return( KeepPlaying );
+   }
+
+
+/*---------------------------------------------------------------------
    Function: MV_ServiceRecord
 
    Starts recording of the waiting buffer.
@@ -1026,6 +1295,7 @@ VoiceNode *MV_GetVoice
    if ( voice == &VoiceList )
       {
       MV_SetErrorCode( MV_VoiceNotFound );
+      return( NULL );
       }
 
    return( voice );
@@ -2441,6 +2711,9 @@ int MV_PlayLoopedWAV
    format_header *format;
    data_header   *data;
    VoiceNode     *voice;
+   unsigned char *scan;
+   unsigned char *file_end;
+   data_header   *chunk;
    int length;
    int absloopend;
    int absloopstart;
@@ -2455,17 +2728,16 @@ int MV_PlayLoopedWAV
 
    if ( ( strncmp( riff->RIFF, "RIFF", 4 ) != 0 ) ||
       ( strncmp( riff->WAVE, "WAVE", 4 ) != 0 ) ||
-      ( strncmp( riff->fmt, "fmt ", 4) != 0 ) )
+      ( strncmp( riff->fmt, "fmt ", 4 ) != 0 ) )
       {
       MV_SetErrorCode( MV_InvalidWAVFile );
       return( MV_Error );
       }
 
    format = ( format_header * )( riff + 1 );
-   data   = ( data_header * )( ( ( char * )format ) + riff->format_size );
 
-   // Check if it's PCM data.
-   if ( format->wFormatTag != 1 )
+   // Check if it's PCM (1) or IMA/DVI ADPCM (0x0011).
+   if ( ( format->wFormatTag != 1 ) && ( format->wFormatTag != 0x0011 ) )
       {
       MV_SetErrorCode( MV_InvalidWAVFile );
       return( MV_Error );
@@ -2477,14 +2749,41 @@ int MV_PlayLoopedWAV
       return( MV_Error );
       }
 
-   if ( ( format->nBitsPerSample != 8 ) &&
-      ( format->nBitsPerSample != 16 ) )
+   if ( format->wFormatTag == 1 )
       {
-      MV_SetErrorCode( MV_InvalidWAVFile );
-      return( MV_Error );
+      if ( ( format->nBitsPerSample != 8 ) &&
+         ( format->nBitsPerSample != 16 ) )
+         {
+         MV_SetErrorCode( MV_InvalidWAVFile );
+         return( MV_Error );
+         }
+      }
+   else
+      {
+      if ( ( format->nBitsPerSample < 2 ) ||
+         ( format->nBitsPerSample > 5 ) )
+         {
+         MV_SetErrorCode( MV_InvalidWAVFile );
+         return( MV_Error );
+         }
       }
 
-   if ( strncmp( data->DATA, "data", 4 ) != 0 )
+   // Scan RIFF chunks until "data" (handles extended fmt and fact chunks)
+   scan     = ( unsigned char * )format + riff->format_size;
+   file_end = ( unsigned char * )ptr + riff->file_size + 8;
+   data     = NULL;
+   while( ( scan + 8 ) <= file_end )
+      {
+      chunk = ( data_header * )scan;
+      if ( strncmp( ( char * )chunk->DATA, "data", 4 ) == 0 )
+         {
+         data = chunk;
+         break;
+         }
+      scan += 8 + ( ( chunk->size + 1 ) & ~1UL );
+      }
+
+   if ( data == NULL )
       {
       MV_SetErrorCode( MV_InvalidWAVFile );
       return( MV_Error );
@@ -2496,6 +2795,47 @@ int MV_PlayLoopedWAV
       {
       MV_SetErrorCode( MV_NoVoices );
       return( MV_Error );
+      }
+
+   if ( format->wFormatTag == 0x0011 )
+      {
+      voice->wavetype                 = ADPCM;
+      voice->adpcm_bits               = ( int )format->nBitsPerSample;
+      voice->adpcm_out_bits           = ( unsigned char )MV_Bits;
+      voice->bits                     = MV_Bits;
+      voice->GetSound                 = MV_GetNextADPCMBlock;
+      voice->adpcm_data_start         = ( unsigned char * )( data + 1 );
+      voice->adpcm_data_size          = data->size;
+      voice->adpcm_src                = voice->adpcm_data_start;
+      voice->adpcm_remaining_bytes    = data->size;
+      voice->adpcm_block_align        = ( int )format->nBlockAlign;
+      voice->adpcm_block_payload_size = ( format->nBlockAlign > 4 ) ? ( ( int )format->nBlockAlign - 4 ) : 0;
+      voice->adpcm_block_pos          = voice->adpcm_block_payload_size;
+      voice->adpcm_bit_buf            = 0;
+      voice->adpcm_bit_cnt            = 0;
+      voice->adpcm_predictor          = 0;
+      voice->adpcm_step_index         = 0;
+
+      voice->Playing     = TRUE;
+      voice->DemandFeed  = NULL;
+      voice->LoopStart   = ( loopstart >= 0 ) ? ( char * )voice->adpcm_data_start : NULL;
+      voice->LoopEnd     = NULL;
+      voice->LoopCount   = 0;
+      voice->LoopSize    = 0;
+      voice->position    = 0;
+      voice->length      = 0;
+      voice->BlockLength = 0;
+      voice->NextBlock   = NULL;
+      voice->next        = NULL;
+      voice->prev        = NULL;
+      voice->priority    = priority;
+      voice->callbackval = callbackval;
+
+      MV_SetVoicePitch( voice, format->nSamplesPerSec, pitchoffset );
+      MV_SetVoiceVolume( voice, vol, left, right );
+      MV_PlayVoice( voice );
+
+      return( voice->handle );
       }
 
    voice->wavetype    = WAV;
@@ -2756,7 +3096,7 @@ void MV_CreateVolumeTable
          val   = i - 0x80;
          val  *= level;
          val  /= MV_MaxVolume;
-         MV_VolumeTable[ volume ][ i ] = val;
+         MV_VolumeTable[ index ][ i ] = val;
          }
       }
    }
@@ -2937,11 +3277,12 @@ int MV_TestPlayback
    )
 
    {
-   unsigned flags;
-   long time;
    int  start;
    int  status;
    int  pos;
+   long time;
+   unsigned long spin;
+   unsigned flags;
 
    if ( MV_SoundCard == UltraSound )
       {
@@ -2954,13 +3295,19 @@ int MV_TestPlayback
    status = MV_Error;
    start  = MV_MixPage;
    time   = clock() + CLOCKS_PER_SEC * 2;
+   spin   = 0;
 
-   while( clock() < time )
+   // Wait until DMA advances MV_MixPage or timeout expires.
+   // Spin counter prevents an infinite hang if INT 08h / clock() is hooked.
+   while( ( clock() < time ) && ( spin < 2000000UL ) )
       {
       if ( MV_MixPage != start )
          {
          status = MV_Ok;
+         break;
          }
+
+      spin++;
       }
 
    RestoreInterrupts( flags );
@@ -3341,6 +3688,11 @@ void MV_UnlockMemory
    PITCH_UnlockMemory();
 
    DPMI_UnlockMemoryRegion( MV_LockStart, MV_LockEnd );
+   DPMI_Unlock( stepSizADPCMTabDVI );
+   DPMI_Unlock( idxAdjADPCMTabDVI2b );
+   DPMI_Unlock( idxAdjADPCMTabDVI3b );
+   DPMI_Unlock( idxAdjADPCMTabDVI4b );
+   DPMI_Unlock( idxAdjADPCMTabDVI5b );
    DPMI_Unlock( MV_VolumeTable );
    DPMI_Unlock( MV_PanTable );
    DPMI_Unlock( MV_Installed );
@@ -3400,6 +3752,11 @@ int MV_LockMemory
    int pitchstatus;
 
    status  = DPMI_LockMemoryRegion( MV_LockStart, MV_LockEnd );
+   status |= DPMI_Lock( stepSizADPCMTabDVI );
+   status |= DPMI_Lock( idxAdjADPCMTabDVI2b );
+   status |= DPMI_Lock( idxAdjADPCMTabDVI3b );
+   status |= DPMI_Lock( idxAdjADPCMTabDVI4b );
+   status |= DPMI_Lock( idxAdjADPCMTabDVI5b );
    status |= DPMI_Lock( MV_VolumeTable );
    status |= DPMI_Lock( MV_PanTable );
    status |= DPMI_Lock( MV_Installed );
