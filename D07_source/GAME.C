@@ -112,12 +112,11 @@ char midforcestream = 0;  // Set to 1 by /MIDFORCESTREAM to force streaming even
 char lowram = 0;          // Set low-RAM mode to reduce big tiles to save RAM (more pixelization)
 char lowramnocache = 0;   // Do NOT dump downscaled tilepics in ARD files on a disk if set
 char lowramforced = 0;
-char cnv_override_basename = 0;
 long midslicesize_kb = 0; // Set via /MIDSLICESIZE# (in KB, 0 = auto)
 
 // 2-way PCM VOC/WAV to DVI/IMA WAV converter
-extern int cnv_adpcm_bits; // declared in sndext.c
-extern int cnv_pcm_mode;   // declared in sndext.c
+extern int cnv_snd_adpcm_bits; // declared in sndext.c
+extern int cnv_snd_pcm_mode;   // declared in sndext.c
 
 // Sound stream related stuff
 extern char isplayinganmsnd;
@@ -7012,7 +7011,6 @@ void comlinehelp(char **argv)
         "  /MIDSLICESIZE#    Force MIDI slice size in KB (16-1024, e.g. 32)",
         "  /CNVSND2WAVAD[2-5] Convert GRP/root sounds DVI ADPCM WAV (2-5 bit)",
         "  /CNVADPCMTOPCM[0-1] Decode ADPCM WAVs to PCM (0=VOC, 1=WAV)",
-        "  /CNVSNDFOLDER     Root folder files override GRP sounds by base name",
         "",
         "Video & Hardware Options:",
         "  /SETUP            Launch setup configuration",
@@ -7235,12 +7233,6 @@ void checkcommandline(int argc,char **argv)
                         break;
                     case 'c':
                     case 'C':
-                        if (stricmp(c, "cnvsndfolder") == 0)
-                        {
-                            cnv_override_basename = 1;
-                            puts("Sound batch converter: root files override GRP sounds by base name.");
-                            break;
-                        }
                         if (strnicmp(c, "cnvsnd2wavad", 12) == 0)
                         {
                             num_ptr = c + 12;
@@ -7256,7 +7248,8 @@ void checkcommandline(int argc,char **argv)
                                     i++;
                                 }
                             }
-                            cnv_adpcm_bits = (bch >= '2' && bch <= '5') ? (bch - '0') : 4;
+                            cnv_snd_adpcm_bits = (bch >= '2' && bch <= '5') ? (bch - '0') : 4;
+                            cnv_snd_pcm_mode   = -1;
                             break;
                         }
                         if (strnicmp(c, "cnvadpcmtopcm", 13) == 0)
@@ -7274,7 +7267,8 @@ void checkcommandline(int argc,char **argv)
                                     i++;
                                 }
                             }
-                            cnv_pcm_mode = (mch == '1') ? 1 : 0;
+                            cnv_snd_pcm_mode   = (mch == '1') ? 1 : 0;
+                            cnv_snd_adpcm_bits = 0;
                             break;
                         }
 
@@ -8086,6 +8080,20 @@ void main(int argc,char **argv)
 
     checkcommandline(argc,argv);
 
+    // Converter PCM<->ADPCM related stuff below
+    if (cnv_snd_adpcm_bits > 0)
+    {
+        CNV_SND_FX_BatchConvertSoundsToADPCM(cnv_snd_adpcm_bits);
+        uninitgroupfile();
+        exit(0);
+    }
+    if (cnv_snd_pcm_mode >= 0)
+    {
+        CNV_SND_FX_BatchConvertADPCMToPCM(cnv_snd_pcm_mode);
+        uninitgroupfile();
+        exit(0);
+    }
+
 //    if(memorycheckoveride == 0)
 //    {
 //        if(totalmemory < (3162000-350000))
@@ -8140,20 +8148,6 @@ void main(int argc,char **argv)
 #endif
 
     Startup();
-
-    // Converter PCM<->ADPCM related stuff below
-    if (cnv_adpcm_bits > 0)
-    {
-        FX_BatchConvertSoundsToADPCM(cnv_adpcm_bits);
-        uninitgroupfile();
-        exit(0);
-    }
-    if (cnv_pcm_mode >= 0)
-    {
-        FX_BatchConvertADPCMToPCM(cnv_pcm_mode);
-        uninitgroupfile();
-        exit(0);
-    }
 
     if( eightytwofifty && numplayers > 1 && (MusicDevice != NumSoundCards) )
     {

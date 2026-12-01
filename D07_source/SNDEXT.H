@@ -117,8 +117,8 @@ void pausesound(int toggle);
 void pausesoundticks(long ticks);
 
 // 2-way batch VOC/WAV <-> IMA/DVI ADPCM WAV converter
-void FX_BatchConvertSoundsToADPCM(int target_bits);
-void FX_BatchConvertADPCMToPCM(int out_wav_mode); // 0 = VOC, 1 = PCM WAV
+void CNV_SND_FX_BatchConvertSoundsToADPCM(int target_bits);
+void CNV_SND_FX_BatchConvertADPCMToPCM(int out_wav_mode); // 0 = VOC, 1 = PCM WAV
 
 extern sound_stream_t *sound_stream_ctx;
 

@@ -24,62 +24,111 @@ Prepared for public release: 03/21/2003 - Charlie Wiederhold, 3D Realms
 */
 //-------------------------------------------------------------------------
 
-//=========================================================================
+//==============================================================================
 // SNDEXT.C - Multi-Stream Seamless Ring-Buffered 16-bit Audio Subsystem.
-// Aka "sounds.c extended" and VOC2WAV converter by Darkcrafter07, (c) 2026.
+// Aka "sounds.c extended" & VOC2WAV Batch Converter by Darkcrafter07, (c) 2026.
 //
 // Features:
 //  1. Streams large SFX, voice-overs, ambient loops and cutscene audio
 //     (> SNDSTREAMSIZETHRESH, or explicitly via soundstream()) directly from
 //     loose disk files or .GRP archives with ZERO Build cache1d RAM usage.
-//  2. Supports Creative .VOC (blocks 0x01/0x02/0x03/0x06/0x07/0x09),
-//     uncompressed PCM .WAV (8-bit & 16-bit), and compressed Intel/DVI
-//     IMA ADPCM .WAV (2, 3, 4, and 5 bits/sample).
+//  2. Supports Creative .VOC (blocks 0x01, 0x02, 0x03 silence, 0x06/0x07 loops,
+//     0x08 extended, 0x09 v1.20), uncompressed PCM .WAV (8-bit & 16-bit),
+//     and Intel/DVI IMA ADPCM .WAV (2, 3, 4, and 5 bits/sample).
 //  3. True 16-bit signed output via FX_PlayLoopedRaw16 / FX_PlayLoopedRaw163D
 //     when NumBits == 16 (with automatic 8-bit unsigned fallback when
 //     NumBits == 8).
-//  4. Built-in 2-way batch VOC/WAV <-> IMA/DVI ADPCM WAV converter.
+//  4. Built-in 2-way streaming batch converter (CNV_SND_*) supporting Mono and
+//     Stereo VOC <-> PCM WAV <-> 2/3/4/5-bit Intel/DVI IMA ADPCM WAV with
+//     built-in root-folder override over .GRP archives.
 //
-//**************************************************************************
+//******************************************************************************
 // SEAMLESS 32 KB RING-BUFFER & MULTIVOC INTEGRATION RULES [DO's & DON'Ts]
-//**************************************************************************
+//******************************************************************************
 // 1. SINGLE CONTINUOUS LOOPED VOICE PER STREAM (NO VOICE RESTARTS):
 //    - Each stream slot owns a contiguous 32 KB static ring buffer split
 //      into two 16 KB halves ([0..16383] and [16384..32767]).
-//    - Both halves are pre-filled at start and submitted ONCE to Multivoc
-//      as a looped raw voice (FX_PlayLoopedRaw* / FX_PlayLoopedRaw16*).
+//    - Both halves are pre-filled at start via Snd_Stream_RefillRingHalf()
+//      and submitted ONCE to Multivoc as a looped raw voice
+//      (FX_PlayLoopedRaw* / FX_PlayLoopedRaw16*).
 //    - Never stop/restart Multivoc voices between 16 KB chunks: restarting
 //      a voice causes DMA gaps and audible clicks on chunk boundaries.
 //    - Instead, FX_ServiceVocStream() polls FX_GetPosition() and refills
 //      whichever 16 KB half the mixer cursor just left, using quarter-window
 //      crossing checks to stay immune to IRQ position jitter.
 //
-// 2. NATIVE SAMPLE RATE, PITCH, 3D PANNING & LOOPING IN MULTIVOC:
+// 2. STREAMING FORMAT DECODERS (Snd_Stream_* PIPELINE):
+//    - Snd_Stream_AnalyzeContainer(): scans container headers (RIFF chunks
+//      or Creative Voice v1.10/v1.20) to resolve sample_rate, bit depth,
+//      channels, block_align, and data_start_offset.
+//    - Snd_Stream_FillHalf_PCM(): streams raw 8/16-bit PCM .WAV data into
+//      16 KB ring halves (expanding 8-bit unsigned -> 16-bit signed if needed).
+//    - Snd_Stream_FillHalf_VOC(): parses multi-block .VOC streams on the fly
+//      (0x01 data, 0x02 continuation, 0x03 silence, 0x06/0x07 loops, 0x09).
+//      Always decode 24-bit/32-bit block lengths using explicit (unsigned long)
+//      shifts to avoid 16-bit signed int sign-extension bugs at 32KB/64KB.
+//    - Snd_Stream_FillHalf_ADPCM(): decodes 2/3/4/5-bit IMA ADPCM blocks on
+//      the fly, preserving adpcm_bit_buf / adpcm_bit_cnt across 16 KB ring
+//      halves so sub-byte codes (3-bit and 5-bit) never lose bit alignment.
+//    - Snd_Stream_RewindToStart() & Snd_Stream_CloseSlot(): handle seamless
+//      loop wraparound (soundm[num] & 1) and clean slot release on drain/stop.
+//
+// 3. NATIVE SAMPLE RATE, PITCH, 3D PANNING & CACHE1D ISOLATION:
 //    - Pass the file's native sample_rate and Duke3D pitchoffset directly
 //      into Multivoc (zero CPU resampling overhead on i486SX/DX).
 //    - 3D streams update angle and distance on every tick via
 //      pan3dsound() -> FX_UpdateStream3D() -> FX_Pan3D().
-//    - Looped sounds (soundm[num] & 1) wrap seamlessly to data_start_offset
-//      inside Stream_RefillRingHalf(); one-shot streams pad the tail with
-//      silence (0 for 16-bit, 128 for 8-bit) and close cleanly once drained.
-//
-// 3. RIFF CHUNK PARSER & IMA/DVI ADPCM DECODER (2, 3, 4, 5 BITS):
-//    - Always scan RIFF chunks dynamically to locate 'fmt ' and 'data'
-//      (never hardcode 0x2C, as Cool Edit / Audition add 'fact'/'LIST' tags).
-//    - Every IMA block starts with a 4-byte header: int16 initial predictor
-//      (emitted as the 1st sample of the block), uint8 step_index (0..88),
-//      and 1 reserved byte.
-//    - Preserve bit_buf / bit_cnt across 16 KB half-buffer refills so sub-byte
-//      codes (3-bit and 5-bit modes) never lose synchronization.
-//
-// 4. AUTOMATIC SIZE ROUTING & CACHE1D ISOLATION:
 //    - Loose files on disk override .GRP entries in kopen4group_stream().
 //    - sound() and xyzsound() check FX_IsStreamableSize(num): files above
 //      SNDSTREAMSIZETHRESH route to FX_PlaySoundStreamEx(); smaller files
 //      cache in cache1d and play natively through Multivoc.
 //    - Stream contexts live in static BSS memory outside cache1d: NEVER pass
 //      sound_stream_ctx to suckcache().
-//**************************************************************************
+//
+//******************************************************************************
+// TWO-WAY BATCH SOUND CONVERTER ARCHITECTURE (CNV_SND_* / VOC2WAV ENGINE)
+//******************************************************************************
+// 1. CLI ENTRY POINTS & BATCH ORCHESTRATION:
+//    - /CNVSND2WAVAD [2..5]  -> CNV_SND_FX_BatchConvertSoundsToADPCM()
+//      Encodes all GRP + root .VOC/.WAV files into 2/3/4/5-bit Mono/Stereo
+//      DVI IMA ADPCM .WAV inside ADPCMCNV\ (report: SNDCNVRP.TXT).
+//    - /CNVADPCMTOPCM [0..1] -> CNV_SND_FX_BatchConvertADPCMToPCM()
+//      Decodes all GRP + root IMA ADPCM .WAVs (and converts PCM sources)
+//      into 8-bit Mono/Stereo PCM .VOC (0) or .WAV (1) inside PCMCONV\.
+//    - Built-in Root Override (CNV_SND_FX_RunBatchOverAllSoundFiles):
+//      Scans .GRP archives first, then scans loose *.VOC / *.WAV in the game
+//      root directory. Any loose file matching a GRP entry's base name
+//      automatically overwrites the GRP output ([OVRD]), even when file
+//      extensions differ (e.g. DOOMED16.WAV overrides DOOMED16.VOC).
+//
+// 2. DEDICATED I/O BUFFERS (ZERO 16 KB BOUNDARY OVERLAP):
+//    - Input reader (CNV_SND_ReadByte) streams from kread() into a dedicated
+//      16 KB buffer: cnv_snd_iobuf[CNV_SND_STREAM_BUFSZ].
+//    - Output writers (CNV_SND_FX_ConvertSingleFileToADPCM and
+//      CNV_SND_FX_ConvertSingleADPCMToPCM) buffer encoded/decoded bytes into
+//      a separate 16 KB buffer: cnv_snd_outbuf[CNV_SND_STREAM_BUFSZ].
+//    - NEVER share a single 16 KB buffer between reader and writer: doing so
+//      causes the writer to overwrite unread tail bytes in cnv_snd_iobuf every
+//      ~16380 frames, producing double Dirac-impulse clicks in output audio.
+//
+// 3. BIDIRECTIONAL STEREO IMA/DVI ADPCM <-> PCM RULES:
+//    - Container Scanner (CNV_SND_OpenSource): scans all top-level RIFF chunks
+//      without breaking early on 'data', extracting 'fmt ' (wSamplesPerBlock)
+//      and 'fact' (dwSampleLength -> adpcm_fact_samples) even when 'fact' is
+//      placed after 'data'. Clamps adpcm_samples_per_blk to block capacity.
+//    - Full-Block Buffered Decoder (CNV_SND_NextFrame16 +
+//      CNV_SND_AdpcmNextChSample): reads an entire nBlockAlign block into
+//      st->adpcm_blk[CNV_SND_ADPCM_MAX_BLK_SZ] per block boundary. Stereo
+//      channels address their interleaved 32-bit DWORD slots directly via:
+//        blk_off = 8 + ((ch_byte >> 2) * 8) + (ch * 4) + (ch_byte & 3)
+//      mirroring the encoder layout in CNV_SND_FX_ConvertSingleFileToADPCM.
+//    - Exact Sample-Count Truncation: stops decoding strictly when
+//      adpcm_frames_decoded >= adpcm_fact_samples so trailing block-alignment
+//      zero padding never elongates round-trip converted files.
+//    - Unsigned 32-bit Shift Rule: all multi-byte header/length assemblies in
+//      .VOC and .WAV parsers cast bytes to (unsigned long) / (unsigned int)
+//      before shifting to prevent 16-bit Watcom signed overflow.
+//==============================================================================
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,8 +159,6 @@ extern int32 NumVoices, NumChannels;
 extern int32 NumBits, MixRate, MidiPort, ReverseStereo;
 extern short soundm[];
 
-extern char cnv_override_basename;
-
 // Static stream pool & contiguous 32 KB ring buffers (zero cache1d usage)
 static sound_stream_t s_streams[MAX_SFX_STREAMS];
 static byte s_stream_rings[MAX_SFX_STREAMS][STREAM_RING_BYTES];
@@ -120,6 +167,7 @@ static int s_next_stream_slot = 0; // to search for a free slot in circles
 
 sound_stream_t *sound_stream_ctx = s_streams;
 char s_adpcm_last_err[ADPCM_ERR_LEN] = "NONE";
+char cnvsndoverfolder = 1; // override GRP files with ones found in game folder
 
 //=========================================================================
 // IMA / DVI ADPCM Lookup Tables
@@ -203,13 +251,13 @@ static void Stream_EnsureInit(void)
 //=========================================================================
 // Container & Format Analyzer (executed once when stream starts)
 //=========================================================================
-#define STREAM_ANALYZE_HDR_SZ 32
-static int Stream_AnalyzeContainer(sound_stream_t *ctx, long file_len)
+#define SNDSTREAMANALYZHDRSZ 32
+static int Snd_Stream_AnalyzeContainer(sound_stream_t *ctx, long file_len)
 {
     int fmt_found, fmt_tag, channels, bits_per_smp, block_align;
     long pos, chunk_size, hdr_off;
     unsigned long rate;
-    unsigned char hdr[STREAM_ANALYZE_HDR_SZ];
+    unsigned char hdr[SNDSTREAMANALYZHDRSZ];
 
     if (ctx->file_handle < 0 || file_len <= 24)
     {
@@ -333,7 +381,7 @@ static int Stream_AnalyzeContainer(sound_stream_t *ctx, long file_len)
     return 0;
 }
 
-static void Stream_RewindToStart(sound_stream_t *ctx)
+static void Snd_Stream_RewindToStart(sound_stream_t *ctx)
 {
     klseek_stream(ctx->file_handle, ctx->data_start_offset, SEEK_SET);
     ctx->remaining_bytes          = ctx->data_total_bytes;
@@ -351,14 +399,16 @@ static void Stream_RewindToStart(sound_stream_t *ctx)
 //=========================================================================
 // Fill one 16 KB half-buffer from a PCM WAV stream
 //=========================================================================
-#define STREAM_TMP_PCM_SZ  2048
-#define STREAM_VOC_HDR_SZ  16
-#define STREAM_IMA_HDR_SZ  4
+#define SND_STREAM_TMP_PCM_SZ  2048
+#define SND_STREAM_CNV_SND_VOC_HDR_SZ  16
+#define SND_STREAM_IMA_HDR_SZ  4
 
-static int Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
+static int Snd_Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
 {
-    long to_read, got, i;
+    int out_bytes = 0;
+    long i, to_read, got, chunk;
     signed short *s16;
+    unsigned char tmp[SND_STREAM_TMP_PCM_SZ];
 
     if (ctx->remaining_bytes <= 0)
     {
@@ -391,12 +441,9 @@ static int Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
 
     // Case B: 16-bit PCM WAV on 8-bit sound card -> downsample 16-bit signed to 8-bit unsigned
     {
-        unsigned char tmp[STREAM_TMP_PCM_SZ];
-        int out_bytes = 0;
-
         while (out_bytes < STREAM_HALF_BYTES && ctx->remaining_bytes >= 2)
         {
-            long chunk = min((long)STREAM_TMP_PCM_SZ, ctx->remaining_bytes) & ~1L;
+            chunk = min((long)SND_STREAM_TMP_PCM_SZ, ctx->remaining_bytes) & ~1L;
             if ((out_bytes + (chunk >> 1)) > STREAM_HALF_BYTES)
             {
                 chunk = (long)(STREAM_HALF_BYTES - out_bytes) * 2L;
@@ -428,12 +475,12 @@ static int Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
 //=========================================================================
 // Fill one 16 KB half-buffer from a Creative Voice File (.VOC) stream
 //=========================================================================
-static int Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
+static int Snd_Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
 {
-    int out_bytes = 0;
-    unsigned char bh[STREAM_VOC_HDR_SZ];
-    byte btype;
+    int cnt, out_bytes = 0;
     long blk_len, to_read, got, cur_off;
+    unsigned char bh[SND_STREAM_CNV_SND_VOC_HDR_SZ];
+    byte btype;
 
     while (out_bytes < STREAM_HALF_BYTES)
     {
@@ -456,7 +503,9 @@ static int Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
                 break;
             }
             ctx->remaining_bytes -= 4;
-            blk_len = (long)(*(bh + 0) | (*(bh + 1) << 8) | ((long)*(bh + 2) << 16));
+            blk_len = (long)((unsigned long)*(bh + 0) |
+                            ((unsigned long)*(bh + 1) << 8) |
+                            ((unsigned long)*(bh + 2) << 16));
             if (blk_len < 0 || blk_len > ctx->remaining_bytes)
             {
                 ctx->remaining_bytes = 0;
@@ -483,7 +532,6 @@ static int Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
             }
             else if (btype == 0x06 && blk_len >= 2)
             {
-                int cnt;
                 kread_stream(ctx->file_handle, bh, 2);
                 ctx->remaining_bytes -= 2;
                 cnt = (int)(*(bh + 0) | (*(bh + 1) << 8));
@@ -504,8 +552,10 @@ static int Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
             {
                 kread_stream(ctx->file_handle, bh, 12);
                 ctx->remaining_bytes -= 12;
-                ctx->sample_rate   = (unsigned long)(*(bh + 0) | (*(bh + 1) << 8) |
-                                     (*(bh + 2) << 16) | ((long)*(bh + 3) << 24));
+                ctx->sample_rate   = (unsigned long)((unsigned long)*(bh + 0) |
+                                                    ((unsigned long)*(bh + 1) << 8) |
+                                                    ((unsigned long)*(bh + 2) << 16) |
+                                                    ((unsigned long)*(bh + 3) << 24));
                 ctx->voc_block_rem = blk_len - 12;
             }
             else
@@ -543,13 +593,13 @@ static int Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
 //=========================================================================
 // Fill one 16 KB half-buffer from a 2/3/4/5-bit IMA/DVI ADPCM WAV stream
 //=========================================================================
-static int Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
+static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
 {
     int max_samples, out_samples, bits, mask, code;
     int bytes_to_fetch, fetched, byte_idx;
     short smp16;
     signed short *dst16;
-    unsigned char hdr[STREAM_IMA_HDR_SZ];
+    unsigned char hdr[SND_STREAM_IMA_HDR_SZ];
     unsigned char packed[ADPCM_PACKED_BUFSZ];
 
     max_samples = (ctx->out_bits == 16) ? (STREAM_HALF_BYTES >> 1) : STREAM_HALF_BYTES;
@@ -593,7 +643,7 @@ static int Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
                 ctx->remaining_bytes = 0;
                 break;
             }
-            if (kread_stream(ctx->file_handle, hdr, STREAM_IMA_HDR_SZ) != STREAM_IMA_HDR_SZ)
+            if (kread_stream(ctx->file_handle, hdr, SND_STREAM_IMA_HDR_SZ) != SND_STREAM_IMA_HDR_SZ)
             {
                 ctx->remaining_bytes = 0;
                 break;
@@ -695,11 +745,10 @@ static int Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
 //=========================================================================
 // Refill one 16 KB half of the 32 KB ring buffer (pads tail with silence)
 //=========================================================================
-static int Stream_RefillRingHalf(sound_stream_t *ctx, int half_idx)
+static int Snd_Stream_RefillRingHalf(sound_stream_t *ctx, int half_idx)
 {
+    int got, total_written = 0;
     byte *dst_buf = ctx->ring_buf + ((long)half_idx * STREAM_HALF_BYTES);
-    int total_written = 0;
-    int got;
 
     if (ctx->out_bits == 16)
     {
@@ -716,7 +765,7 @@ static int Stream_RefillRingHalf(sound_stream_t *ctx, int half_idx)
         {
             if (ctx->looped && ctx->data_total_bytes > 0)
             {
-                Stream_RewindToStart(ctx);
+                Snd_Stream_RewindToStart(ctx);
             }
             else
             {
@@ -727,22 +776,22 @@ static int Stream_RefillRingHalf(sound_stream_t *ctx, int half_idx)
         got = 0;
         if (ctx->stream_format == FMT_WAV_ADPCM)
         {
-            got = Stream_FillHalf_ADPCM(ctx, dst_buf + total_written);
+            got = Snd_Stream_FillHalf_ADPCM(ctx, dst_buf + total_written);
         }
         else if (ctx->stream_format == FMT_WAV_PCM)
         {
-            got = Stream_FillHalf_PCM(ctx, dst_buf + total_written);
+            got = Snd_Stream_FillHalf_PCM(ctx, dst_buf + total_written);
         }
         else if (ctx->stream_format == FMT_VOC)
         {
-            got = Stream_FillHalf_VOC(ctx, dst_buf + total_written);
+            got = Snd_Stream_FillHalf_VOC(ctx, dst_buf + total_written);
         }
 
         if (got <= 0)
         {
             if (ctx->looped && ctx->data_total_bytes > 0)
             {
-                Stream_RewindToStart(ctx);
+                Snd_Stream_RewindToStart(ctx);
                 continue;
             }
             break;
@@ -761,7 +810,7 @@ static int Stream_RefillRingHalf(sound_stream_t *ctx, int half_idx)
 //=========================================================================
 // Start continuous looped 32 KB ring voice in Multivoc (called ONCE)
 //=========================================================================
-static int Stream_StartRingVoice(sound_stream_t *ctx)
+static int Snd_Stream_StartRingVoice(sound_stream_t *ctx)
 {
     char *ring_ptr = (char *)ctx->ring_buf;
     unsigned rate  = (unsigned)ctx->sample_rate;
@@ -800,7 +849,7 @@ static int Stream_StartRingVoice(sound_stream_t *ctx)
     }
 }
 
-static void Stream_CloseSlot(sound_stream_t *ctx)
+static void Snd_Stream_CloseSlot(sound_stream_t *ctx)
 {
     if (!ctx)
     {
@@ -936,7 +985,7 @@ int FX_PlaySoundStreamEx(short num, short sprite_idx, long x, long y, long z,
     ctx->distance    = distance;
     ctx->priority    = soundpr[num];
 
-    if (!Stream_AnalyzeContainer(ctx, flen))
+    if (!Snd_Stream_AnalyzeContainer(ctx, flen))
     {
         kclose_stream(fp);
         ctx->file_handle = -1;
@@ -944,19 +993,19 @@ int FX_PlaySoundStreamEx(short num, short sprite_idx, long x, long y, long z,
     }
 
     // Pre-fill both halves of the 32 KB ring buffer before starting playback
-    bytes0 = Stream_RefillRingHalf(ctx, 0);
+    bytes0 = Snd_Stream_RefillRingHalf(ctx, 0);
     if (bytes0 <= 0)
     {
         kclose_stream(fp);
         ctx->file_handle = -1;
         return -1;
     }
-    bytes1 = Stream_RefillRingHalf(ctx, 1);
+    bytes1 = Snd_Stream_RefillRingHalf(ctx, 1);
 
     ctx->play_half        = 0;
     ctx->last_byte_pos    = 0;
     ctx->drain_bytes_left = (long)bytes0 + (long)bytes1;
-    ctx->voice_handle     = Stream_StartRingVoice(ctx);
+    ctx->voice_handle     = Snd_Stream_StartRingVoice(ctx);
 
     if (ctx->voice_handle <= FX_Ok)
     {
@@ -997,14 +1046,14 @@ void FX_ServiceVocStream(void)
 
         if (!MV_VoicePlaying(ctx->voice_handle))
         {
-            Stream_CloseSlot(ctx);
+            Snd_Stream_CloseSlot(ctx);
             continue;
         }
 
         cur_pos = 0;
         if (FX_GetPosition(ctx->voice_handle, &cur_pos) != FX_Ok)
         {
-            Stream_CloseSlot(ctx);
+            Snd_Stream_CloseSlot(ctx);
             continue;
         }
 
@@ -1053,7 +1102,7 @@ void FX_ServiceVocStream(void)
             ctx->drain_bytes_left -= (long)delta;
             if (ctx->drain_bytes_left <= 0)
             {
-                Stream_CloseSlot(ctx);
+                Snd_Stream_CloseSlot(ctx);
                 continue;
             }
         }
@@ -1061,7 +1110,7 @@ void FX_ServiceVocStream(void)
         if (crossed)
         {
             finished_half = ctx->play_half ^ 1;
-            refilled = Stream_RefillRingHalf(ctx, finished_half);
+            refilled = Snd_Stream_RefillRingHalf(ctx, finished_half);
             if (!ctx->looped && refilled > 0)
             {
                 ctx->drain_bytes_left += (long)refilled;
@@ -1110,7 +1159,7 @@ void FX_StopStreamSound(short num)
         ctx = s_streams + i;
         if (ctx->active && ctx->sound_num == num)
         {
-            Stream_CloseSlot(ctx);
+            Snd_Stream_CloseSlot(ctx);
         }
     }
 }
@@ -1130,7 +1179,7 @@ void FX_StopVocStream(void)
         ctx = s_streams + i;
         if (ctx->active)
         {
-            Stream_CloseSlot(ctx);
+            Snd_Stream_CloseSlot(ctx);
         }
     }
 }
@@ -1253,26 +1302,28 @@ void pausesoundticks(long ticks)
 //*****************************************************************************
 //******** 2-WAY PCM VOC/WAV TO IMA/DVI ADPCM WAV CONVERTER - START ***********
 //-----------------------------------------------------------------------------
-#define MAX_BATCH_FILES    32768
-#define CNV_STREAM_BUFSZ   16384
-#define ADPCM_MAX_BLK_SZ   2048
-#define ADPCM_WAV_HDR_SZ   60
-#define WAV_PCM_HDR_SZ     44
-#define ADPCM_OUTPATH_LEN  64
-#define ADPCM_BASENAME_LEN 32
-#define VOC_HDR_SZ         32
-#define VOC_STEREO_HDR_SZ  42
-#define MAX_SKIP_LOG       128
-#define SKIP_LINE_LEN      64
+#define CNV_SND_MAX_BATCH_FILES    32768
+#define CNV_SND_STREAM_BUFSZ       16384
+#define CNV_SND_ADPCM_MAX_BLK_SZ   2048
+#define CNV_SND_ADPCM_WAV_HDR_SZ   60
+#define CNV_SND_WAV_PCM_HDR_SZ     44
+#define CNV_SND_ADPCM_OUTPATH_LEN  64
+#define CNV_SND_ADPCM_BASENAME_LEN 32
+#define CNV_SND_VOC_HDR_SZ         32
+#define CNV_SND_VOC_STEREO_HDR_SZ  42
+#define CNV_SND_MAX_SKIP_LOG       128
+#define CNV_SND_SKIP_LINE_LEN      64
 
-int cnv_adpcm_bits = 0;
-int cnv_pcm_mode = -1;
+int cnv_snd_adpcm_bits = 0;
+int cnv_snd_pcm_mode = -1;
 
-static int  s_skip_log_cnt = 0;
-static int  s_seen_count = 0;
-static char s_seen_files[MAX_BATCH_FILES][16];
-static char s_skip_log[MAX_SKIP_LOG][SKIP_LINE_LEN];
-static unsigned char s_cnv_iobuf[CNV_STREAM_BUFSZ];
+static int  cnv_snd_skip_log_cnt = 0;
+static int  cnv_snd_seen_count = 0;
+static char cnv_snd_seen_files[CNV_SND_MAX_BATCH_FILES][16];
+static char cnv_snd_skip_log[CNV_SND_MAX_SKIP_LOG][CNV_SND_SKIP_LINE_LEN];
+static unsigned char cnv_snd_iobuf[CNV_SND_STREAM_BUFSZ];
+static unsigned char cnv_snd_iobuf[CNV_SND_STREAM_BUFSZ];
+static unsigned char cnv_snd_outbuf[CNV_SND_STREAM_BUFSZ];
 
 extern long numgroupfiles;
 extern char *gfilelist[];
@@ -1281,62 +1332,63 @@ extern long gnumfiles[];
 // Streaming input reader (supports Mono/Stereo VOC, PCM WAV, and DVI ADPCM WAV)
 typedef struct
 {
-    long fp;
-    long file_len;
-    long file_pos;
-    int  buf_pos;
-    int  buf_len;
-    int  in_kind;          // 1 = VOC, 2 = PCM WAV, 3 = DVI ADPCM WAV
-    int  src_bits;
-    int  src_channels;     // 1 = Mono, 2 = Stereo
-    long sample_rate;
-    long data_rem;         // Remaining bytes in current WAV data or VOC block
-    long voc_loop_pos;     // File offset right after VOC 0x06 block
-    int  voc_loop_cnt;     // Remaining finite repeats for VOC 0x07
-    int  voc_silence;      // 1 if currently emitting VOC 0x03 silence bytes
-    // DVI ADPCM decoder state (up to 2 channels)
-    int  adpcm_block_align;
-    int  adpcm_bits;
-    int  adpcm_predictor[2];
-    int  adpcm_step_index[2];
-    unsigned int adpcm_bit_buf[2];
-    int  adpcm_bit_cnt[2];
-    int  adpcm_blk_bytes_rem;
-    unsigned char adpcm_ch_fifo[2][4];
-    int  adpcm_ch_fifo_pos[2];
-    int adpcm_samples_per_blk;   // wSamplesPerBlock from fmt chunk
-    int adpcm_blk_samples_rem;   // Remaining valid frames in current ADPCM block
-    int  eof;
-} cnv_src_stream_t;
+    long          fp;
+    long          file_len;
+    long          file_pos;
+    int           buf_pos;
+    int           buf_len;
+    int           in_kind;                // 1 = VOC, 2 = PCM WAV, 3 = DVI ADPCM WAV
+    int           src_bits;
+    int           src_channels;           // 1 = Mono, 2 = Stereo
+    long          sample_rate;
+    long          data_rem;               // Remaining bytes in current WAV data or VOC block
+    long          voc_loop_pos;           // File offset right after VOC 0x06 block
+    int           voc_loop_cnt;           // Remaining finite repeats for VOC 0x07
+    int           voc_silence;            // 1 if currently emitting VOC 0x03 silence bytes
+    // DVI ADPCM decoder state (up to 2 channels, full-block buffered)
+    int           adpcm_block_align;
+    int           adpcm_bits;
+    int           adpcm_samples_per_blk;
+    int           adpcm_blk_samples_rem;
+    unsigned char adpcm_blk[CNV_SND_ADPCM_MAX_BLK_SZ];
+    int           adpcm_predictor[2];
+    int           adpcm_step_index[2];
+    unsigned long adpcm_bit_buf[2];
+    int           adpcm_bit_cnt[2];
+    int           adpcm_ch_byte[2];
+    unsigned long adpcm_fact_samples;     // Exact sample count from 'fact' chunk (0 if absent)
+    unsigned long adpcm_frames_decoded;   // Total mono/stereo frames decoded so far
+    int           eof;
+} cnv_snd_src_stream_t;
 
-static void CNV_LogSkip(const char *fname, const char *reason, long detail1, long detail2)
+static void CNV_SND_LogSkip(const char *fname, const char *reason, long detail1, long detail2)
 {
-    if (s_skip_log_cnt < MAX_SKIP_LOG)
+    if (cnv_snd_skip_log_cnt < CNV_SND_MAX_SKIP_LOG)
     {
-        sprintf(s_skip_log[s_skip_log_cnt], "  %-14s : %s (%ld, %ld)",
+        sprintf(cnv_snd_skip_log[cnv_snd_skip_log_cnt], "  %-14s : %s (%ld, %ld)",
                 fname, reason, detail1, detail2);
-        s_skip_log_cnt++;
+        cnv_snd_skip_log_cnt++;
     }
 }
 
-static int CNV_ReadByte(cnv_src_stream_t *st, unsigned char *out_b)
+static int CNV_SND_ReadByte(cnv_snd_src_stream_t *st, unsigned char *out_b)
 {
     long to_read;
     if (st->buf_pos >= st->buf_len)
     {
         if (st->file_pos >= st->file_len) return 0;
         to_read = st->file_len - st->file_pos;
-        if (to_read > CNV_STREAM_BUFSZ) to_read = CNV_STREAM_BUFSZ;
-        st->buf_len = (int)kread(st->fp, s_cnv_iobuf, to_read);
+        if (to_read > CNV_SND_STREAM_BUFSZ) to_read = CNV_SND_STREAM_BUFSZ;
+        st->buf_len = (int)kread(st->fp, cnv_snd_iobuf, to_read);
         st->buf_pos = 0;
         if (st->buf_len <= 0) return 0;
         st->file_pos += st->buf_len;
     }
-    *out_b = s_cnv_iobuf[st->buf_pos++];
+    *out_b = cnv_snd_iobuf[st->buf_pos++];
     return 1;
 }
 
-static void CNV_SeekAbs(cnv_src_stream_t *st, long abs_pos)
+static void CNV_SND_SeekAbs(cnv_snd_src_stream_t *st, long abs_pos)
 {
     klseek(st->fp, abs_pos, SEEK_SET);
     st->file_pos = abs_pos;
@@ -1344,9 +1396,9 @@ static void CNV_SeekAbs(cnv_src_stream_t *st, long abs_pos)
     st->buf_len  = 0;
 }
 
-// Encode_ADPCM_DVI_smp() - Encode one 16-bit signed PCM sample into 2/3/4/5-bit
+// CNV_SND_Encode_ADPCM_DVI_smp() - Encode one 16-bit signed PCM sample into 2/3/4/5-bit
 // Intel/DVI IMA ADPCM code using exact inverse of Decode_ADPCM_DVI_smp().
-static int Encode_ADPCM_DVI_smp(int sample16, int bits, int *predictor, int *step_index)
+static int CNV_SND_Encode_ADPCM_DVI_smp(int sample16, int bits, int *predictor, int *step_index)
 {
     int diff, sign, code, step, vpdiff, i, sign_mask;
 
@@ -1387,7 +1439,7 @@ static int Encode_ADPCM_DVI_smp(int sample16, int bits, int *predictor, int *ste
         if (*predictor > 32767) *predictor = 32767;
     }
 
-    if (bits == 2)        *step_index += idxAdjADPCMTabDVI2b[code & 1];
+    if      (bits == 2)   *step_index += idxAdjADPCMTabDVI2b[code & 1];
     else if (bits == 3)   *step_index += idxAdjADPCMTabDVI3b[code & 3];
     else if (bits == 4)   *step_index += idxAdjADPCMTabDVI4b[code & 7];
     else                  *step_index += idxAdjADPCMTabDVI5b[code & 15];
@@ -1397,18 +1449,18 @@ static int Encode_ADPCM_DVI_smp(int sample16, int bits, int *predictor, int *ste
     return (code | sign);
 }
 
-#define CNV_HDR_PROBE_SZ 32
-#define CNV_VOC_BH_SZ    16
-static int CNV_OpenSource(cnv_src_stream_t *st, const char *src_name)
+#define CNV_SND_HDR_PROBE_SZ 32
+#define CNV_SND_VOC_BH_SZ    16
+static int CNV_SND_OpenSource(cnv_snd_src_stream_t *st, const char *src_name)
 {
     long fp, flen, pos, chunk_sz, data_off, data_sz;
-    int fmt_found, fmt_tag, hdr_off, hdr_bytes;
-    unsigned char hdr_probe[CNV_HDR_PROBE_SZ];
+    int fmt_found, fmt_tag, hdr_off, hdr_b, max_smp;
+    unsigned char hdr_probe[CNV_SND_HDR_PROBE_SZ];
 
     fp = kopen4load((char *)src_name, 0);
     if (fp == -1)
     {
-        CNV_LogSkip(src_name, "kopen4load_fail", 0, 0);
+        CNV_SND_LogSkip(src_name, "kopen4load_fail", 0, 0);
         return -1;
     }
 
@@ -1416,11 +1468,11 @@ static int CNV_OpenSource(cnv_src_stream_t *st, const char *src_name)
     if (flen <= 32)
     {
         kclose(fp);
-        CNV_LogSkip(src_name, "too_small", flen, 0);
+        CNV_SND_LogSkip(src_name, "too_small", flen, 0);
         return 0;
     }
 
-    memset(st, 0, sizeof(cnv_src_stream_t));
+    memset(st, 0, sizeof(cnv_snd_src_stream_t));
     st->fp           = fp;
     st->file_len     = flen;
     st->sample_rate  = 11025;
@@ -1440,11 +1492,11 @@ static int CNV_OpenSource(cnv_src_stream_t *st, const char *src_name)
         if (hdr_off < 26 || hdr_off >= flen)
         {
             kclose(fp);
-            CNV_LogSkip(src_name, "bad_voc_hdroff", hdr_off, flen);
+            CNV_SND_LogSkip(src_name, "bad_voc_hdroff", hdr_off, flen);
             return -1;
         }
         st->in_kind = 1;
-        CNV_SeekAbs(st, (long)hdr_off);
+        CNV_SND_SeekAbs(st, (long)hdr_off);
         return 1;
     }
 
@@ -1461,8 +1513,10 @@ static int CNV_OpenSource(cnv_src_stream_t *st, const char *src_name)
         while ((pos + 8) <= flen)
         {
             if (kread(fp, hdr_probe, 8) != 8) break;
-            chunk_sz = (long)(*(hdr_probe + 4) | (*(hdr_probe + 5) << 8) |
-                             (*(hdr_probe + 6) << 16) | ((long)*(hdr_probe + 7) << 24));
+            chunk_sz = (long)((unsigned long)*(hdr_probe + 4) |
+                             ((unsigned long)*(hdr_probe + 5) << 8) |
+                             ((unsigned long)*(hdr_probe + 6) << 16) |
+                             ((unsigned long)*(hdr_probe + 7) << 24));
             if (chunk_sz < 0 || (pos + 8 + chunk_sz) > flen) break;
 
             if (memcmp(hdr_probe, "fmt ", 4) == 0 && chunk_sz >= 16)
@@ -1470,8 +1524,10 @@ static int CNV_OpenSource(cnv_src_stream_t *st, const char *src_name)
                 if (kread(fp, hdr_probe + 8, 16) != 16) break;
                 fmt_tag               = (int)(*(hdr_probe + 8)  | (*(hdr_probe + 9)  << 8));
                 st->src_channels      = (int)(*(hdr_probe + 10) | (*(hdr_probe + 11) << 8));
-                st->sample_rate       = (long)(*(hdr_probe + 12) | (*(hdr_probe + 13) << 8) |
-                                              (*(hdr_probe + 14) << 16) | ((long)*(hdr_probe + 15) << 24));
+                st->sample_rate       = (long)((unsigned long)*(hdr_probe + 12) |
+                                              ((unsigned long)*(hdr_probe + 13) << 8) |
+                                              ((unsigned long)*(hdr_probe + 14) << 16) |
+                                              ((unsigned long)*(hdr_probe + 15) << 24));
                 st->adpcm_block_align = (int)(*(hdr_probe + 20) | (*(hdr_probe + 21) << 8));
                 st->src_bits          = (int)(*(hdr_probe + 22) | (*(hdr_probe + 23) << 8));
 
@@ -1485,11 +1541,20 @@ static int CNV_OpenSource(cnv_src_stream_t *st, const char *src_name)
                 }
                 fmt_found = 1;
             }
-            else if (memcmp(hdr_probe, "data", 4) == 0)
+            else if (memcmp(hdr_probe, "fact", 4) == 0 && chunk_sz >= 4)
+            {
+                if (kread(fp, hdr_probe + 8, 4) == 4)
+                {
+                    st->adpcm_fact_samples = (unsigned long)*(hdr_probe + 8) |
+                                             ((unsigned long)*(hdr_probe + 9)  << 8) |
+                                             ((unsigned long)*(hdr_probe + 10) << 16) |
+                                             ((unsigned long)*(hdr_probe + 11) << 24);
+                }
+            }
+            else if (memcmp(hdr_probe, "data", 4) == 0 && data_off == 0)
             {
                 data_off = pos + 8;
                 data_sz  = chunk_sz;
-                break;
             }
             pos += 8 + chunk_sz + (chunk_sz & 1);
             klseek(fp, pos, SEEK_SET);
@@ -1499,7 +1564,7 @@ static int CNV_OpenSource(cnv_src_stream_t *st, const char *src_name)
             data_off <= 0 || data_sz <= 4)
         {
             kclose(fp);
-            CNV_LogSkip(src_name, "wav_unsupported_fmt_ch", fmt_tag, (st->src_channels << 8) | st->src_bits);
+            CNV_SND_LogSkip(src_name, "wav_unsupported_fmt_ch", fmt_tag, (st->src_channels << 8) | st->src_bits);
             return -1;
         }
 
@@ -1507,77 +1572,71 @@ static int CNV_OpenSource(cnv_src_stream_t *st, const char *src_name)
         {
             st->in_kind  = 2;
             st->data_rem = data_sz;
-            CNV_SeekAbs(st, data_off);
+            CNV_SND_SeekAbs(st, data_off);
             return 1;
         }
         else if (fmt_tag == 0x0011 &&
                  st->adpcm_block_align > (4 * st->src_channels) &&
-                 st->adpcm_block_align <= ADPCM_MAX_BLK_SZ)
+                 st->adpcm_block_align <= CNV_SND_ADPCM_MAX_BLK_SZ)
         {
+            hdr_b          = 4 * st->src_channels;
             st->in_kind    = 3;
             st->adpcm_bits = (st->src_bits >= 2 && st->src_bits <= 5) ? st->src_bits : 4;
-            hdr_bytes      = 4 * st->src_channels;
-            if (st->adpcm_samples_per_blk <= 0)
+            max_smp        = 1 + (((st->adpcm_block_align - hdr_b) * 8) /
+                                  (st->adpcm_bits * st->src_channels));
+            if (st->adpcm_samples_per_blk <= 0 || st->adpcm_samples_per_blk > max_smp)
             {
-                st->adpcm_samples_per_blk = 1 + (((st->adpcm_block_align - hdr_bytes) * 8) /
-                                                 (st->adpcm_bits * st->src_channels));
+                st->adpcm_samples_per_blk = max_smp;
             }
             st->data_rem = data_sz;
-            CNV_SeekAbs(st, data_off);
+            CNV_SND_SeekAbs(st, data_off);
             return 1;
         }
 
         kclose(fp);
-        CNV_LogSkip(src_name, "wav_unsupported_codec", fmt_tag, (st->src_channels << 8) | st->src_bits);
+        CNV_SND_LogSkip(src_name, "wav_unsupported_codec", fmt_tag, (st->src_channels << 8) | st->src_bits);
         return -1;
     }
 
     kclose(fp);
-    CNV_LogSkip(src_name, "unknown_container_sig", *(hdr_probe + 0), *(hdr_probe + 1));
+    CNV_SND_LogSkip(src_name, "unknown_container_sig", *(hdr_probe + 0), *(hdr_probe + 1));
     return -1;
 }
 
-static int CNV_AdpcmNextChSample(cnv_src_stream_t *st, int ch, int *out_smp16)
+#define CNV_SND_VOC_BH_SZ 16
+static int CNV_SND_AdpcmNextChSample(cnv_snd_src_stream_t *st, int ch, int *out_smp16)
 {
+    int code, mask, blk_off, half_bytes;
     unsigned char b0;
-    int code, mask, c, k;
 
     mask = (1 << st->adpcm_bits) - 1;
     while (st->adpcm_bit_cnt[ch] < st->adpcm_bits)
     {
         if (st->src_channels == 1)
         {
-            if (st->adpcm_blk_bytes_rem <= 0 || !CNV_ReadByte(st, &b0))
+            blk_off = 4 + st->adpcm_ch_byte[0];
+            if (blk_off >= st->adpcm_block_align)
                 return 0;
-            st->data_rem--;
-            st->adpcm_blk_bytes_rem--;
+            b0 = st->adpcm_blk[blk_off];
+            st->adpcm_ch_byte[0]++;
         }
         else
         {
-            if (st->adpcm_ch_fifo_pos[ch] >= 4)
-            {
-                if (st->adpcm_blk_bytes_rem < 8)
-                    return 0;
-                for (c = 0; c < 2; c++)
-                {
-                    for (k = 0; k < 4; k++)
-                    {
-                        if (!CNV_ReadByte(st, &st->adpcm_ch_fifo[c][k]))
-                            return 0;
-                    }
-                    st->adpcm_ch_fifo_pos[c] = 0;
-                }
-                st->data_rem -= 8;
-                st->adpcm_blk_bytes_rem -= 8;
-            }
-            b0 = st->adpcm_ch_fifo[ch][st->adpcm_ch_fifo_pos[ch]++];
+            half_bytes = (st->adpcm_block_align - 8) / 2;
+            if (st->adpcm_ch_byte[ch] >= half_bytes)
+                return 0;
+            // Mirror encoder's 4-byte DWORD channel interleaving layout
+            blk_off = 8 + ((st->adpcm_ch_byte[ch] >> 2) * 8) + (ch * 4) + (st->adpcm_ch_byte[ch] & 3);
+            if (blk_off >= st->adpcm_block_align)
+                return 0;
+            b0 = st->adpcm_blk[blk_off];
+            st->adpcm_ch_byte[ch]++;
         }
-
-        st->adpcm_bit_buf[ch] |= ((unsigned int)b0) << st->adpcm_bit_cnt[ch];
+        st->adpcm_bit_buf[ch] |= ((unsigned long)b0) << st->adpcm_bit_cnt[ch];
         st->adpcm_bit_cnt[ch] += 8;
     }
 
-    code = (int)(st->adpcm_bit_buf[ch] & mask);
+    code = (int)(st->adpcm_bit_buf[ch] & (unsigned long)mask);
     st->adpcm_bit_buf[ch] >>= st->adpcm_bits;
     st->adpcm_bit_cnt[ch] -= st->adpcm_bits;
     *out_smp16 = (int)Decode_ADPCM_DVI_smp(code, st->adpcm_bits,
@@ -1587,118 +1646,83 @@ static int CNV_AdpcmNextChSample(cnv_src_stream_t *st, int ch, int *out_smp16)
 }
 
 // Pull next 16-bit signed frame (out_l, out_r) from Mono or Stereo source
-static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
+static int CNV_SND_NextFrame16(cnv_snd_src_stream_t *st, int *out_l, int *out_r)
 {
-    int i, cnt, voc_fmt, ch;
-    int hdr_bytes, step_idx;
+    int i, k, cnt, voc_fmt;
+    int ch, step_idx, h_off;
     unsigned int tc16;
     long blk_len, skip_pos;
-    unsigned char b0, b1, b2, b3, bh[CNV_VOC_BH_SZ];
+    unsigned char b0, b1, bh[CNV_SND_VOC_BH_SZ];
 
     if (st->eof) return 0;
 
     // --- Case A: DVI/IMA ADPCM WAV (2/3/4/5-bit, Mono or Stereo) ---
     if (st->in_kind == 3)
     {
-        // Skip any remaining padding bytes once all wSamplesPerBlock frames are decoded
-        if (st->adpcm_blk_bytes_rem > 0 && st->adpcm_blk_samples_rem <= 0)
+        // Stop strictly at exact sample count from 'fact' chunk (prevents trailing padding)
+        if (st->adpcm_fact_samples > 0 && st->adpcm_frames_decoded >= st->adpcm_fact_samples)
         {
-            while (st->adpcm_blk_bytes_rem > 0)
-            {
-                if (!CNV_ReadByte(st, &b0))
-                {
-                    st->eof = 1;
-                    return 0;
-                }
-                st->data_rem--;
-                st->adpcm_blk_bytes_rem--;
-            }
+            st->eof = 1;
+            return 0;
         }
 
-        if (st->src_channels == 1)
+        // Load next full ADPCM block when current block's samples are exhausted
+        if (st->adpcm_blk_samples_rem <= 0)
         {
-            if (st->adpcm_blk_bytes_rem <= 0)
-            {
-                if (st->data_rem < (long)st->adpcm_block_align ||
-                    !CNV_ReadByte(st, &b0) || !CNV_ReadByte(st, &b1) ||
-                    !CNV_ReadByte(st, &b2) || !CNV_ReadByte(st, &b3))
-                {
-                    st->eof = 1;
-                    return 0;
-                }
-                st->data_rem -= 4;
-                *(st->adpcm_predictor + 0)  = (int)(short)(b0 | (b1 << 8));
-                *(st->adpcm_step_index + 0) = (int)b2;
-                if (*(st->adpcm_step_index + 0) < 0)  *(st->adpcm_step_index + 0) = 0;
-                if (*(st->adpcm_step_index + 0) > 88) *(st->adpcm_step_index + 0) = 88;
-                *(st->adpcm_bit_buf + 0)    = 0;
-                *(st->adpcm_bit_cnt + 0)    = 0;
-                st->adpcm_blk_bytes_rem     = st->adpcm_block_align - 4;
-                st->adpcm_blk_samples_rem   = st->adpcm_samples_per_blk - 1;
-                *out_l = *(st->adpcm_predictor + 0);
-                *out_r = *(st->adpcm_predictor + 0);
-                return 1;
-            }
-            if (!CNV_AdpcmNextChSample(st, 0, out_l))
+            if (st->data_rem < (long)st->adpcm_block_align)
             {
                 st->eof = 1;
                 return 0;
             }
-            st->adpcm_blk_samples_rem--;
-            *out_r = *out_l;
+            for (k = 0; k < st->adpcm_block_align; k++)
+            {
+                if (!CNV_SND_ReadByte(st, &st->adpcm_blk[k]))
+                {
+                    st->eof = 1;
+                    return 0;
+                }
+            }
+            st->data_rem -= (long)st->adpcm_block_align;
+
+            for (ch = 0; ch < st->src_channels; ch++)
+            {
+                h_off = ch * 4;
+                step_idx = (int)st->adpcm_blk[h_off + 2];
+                if (step_idx < 0)  step_idx = 0;
+                if (step_idx > 88) step_idx = 88;
+                st->adpcm_predictor[ch]  = (int)(short)(st->adpcm_blk[h_off] | (st->adpcm_blk[h_off + 1] << 8));
+                st->adpcm_step_index[ch] = step_idx;
+                st->adpcm_bit_buf[ch]    = 0;
+                st->adpcm_bit_cnt[ch]    = 0;
+                st->adpcm_ch_byte[ch]    = 0;
+            }
+            st->adpcm_blk_samples_rem = st->adpcm_samples_per_blk - 1;
+            st->adpcm_frames_decoded++;
+            *out_l = st->adpcm_predictor[0];
+            *out_r = (st->src_channels == 2) ? st->adpcm_predictor[1] : st->adpcm_predictor[0];
             return 1;
+        }
+
+        if (!CNV_SND_AdpcmNextChSample(st, 0, out_l))
+        {
+            st->eof = 1;
+            return 0;
+        }
+        if (st->src_channels == 2)
+        {
+            if (!CNV_SND_AdpcmNextChSample(st, 1, out_r))
+            {
+                st->eof = 1;
+                return 0;
+            }
         }
         else
         {
-            // Stereo IMA ADPCM: 4-byte header L + 4-byte header R, then 4-byte words L, R...
-            if (st->adpcm_blk_bytes_rem <= 0)
-            {
-
-                hdr_bytes = 8;
-                if (st->data_rem < (long)st->adpcm_block_align)
-                {
-                    st->eof = 1;
-                    return 0;
-                }
-                for (ch = 0; ch < 2; ch++)
-                {
-                    if (!CNV_ReadByte(st, &b0) || !CNV_ReadByte(st, &b1) ||
-                        !CNV_ReadByte(st, &b2) || !CNV_ReadByte(st, &b3))
-                    {
-                        st->eof = 1;
-                        return 0;
-                    }
-                    step_idx = (int)b2;
-                    if (step_idx > 88 && (int)b3 <= 88)
-                    {
-                        step_idx = (int)b3;
-                    }
-                    if (step_idx < 0)  step_idx = 0;
-                    if (step_idx > 88) step_idx = 88;
-
-                    st->adpcm_predictor[ch]   = (int)(short)(b0 | (b1 << 8));
-                    st->adpcm_step_index[ch]  = step_idx;
-                    st->adpcm_bit_buf[ch]     = 0;
-                    st->adpcm_bit_cnt[ch]     = 0;
-                    st->adpcm_ch_fifo_pos[ch] = 4;
-                }
-                st->data_rem -= hdr_bytes;
-                st->adpcm_blk_bytes_rem   = st->adpcm_block_align - hdr_bytes;
-                st->adpcm_blk_samples_rem = st->adpcm_samples_per_blk - 1;
-                *out_l = st->adpcm_predictor[0];
-                *out_r = st->adpcm_predictor[1];
-                return 1;
-            }
-
-            if (!CNV_AdpcmNextChSample(st, 0, out_l) ||
-                !CNV_AdpcmNextChSample(st, 1, out_r))
-            {
-                st->eof = 1;
-                return 0;
-            }
-            st->adpcm_blk_samples_rem--;
-            return 1;
+            *out_r = *out_l;
         }
+        st->adpcm_blk_samples_rem--;
+        st->adpcm_frames_decoded++;
+        return 1;
     }
 
     // --- Case B: Creative VOC or Uncompressed PCM WAV ---
@@ -1711,17 +1735,19 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
         }
 
         st->voc_silence = 0;
-        if (!CNV_ReadByte(st, &b0) || b0 == 0x00)
+        if (!CNV_SND_ReadByte(st, &b0) || b0 == 0x00)
         {
             st->eof = 1;
             return 0;
         }
-        if (!CNV_ReadByte(st, bh + 0) || !CNV_ReadByte(st, bh + 1) || !CNV_ReadByte(st, bh + 2))
+        if (!CNV_SND_ReadByte(st, bh + 0) || !CNV_SND_ReadByte(st, bh + 1) || !CNV_SND_ReadByte(st, bh + 2))
         {
             st->eof = 1;
             return 0;
         }
-        blk_len = (long)(*(bh + 0) | (*(bh + 1) << 8) | ((long)*(bh + 2) << 16));
+        blk_len = (long)((unsigned long)*(bh + 0) |
+                        ((unsigned long)*(bh + 1) << 8) |
+                        ((unsigned long)*(bh + 2) << 16));
         if (blk_len < 0)
         {
             st->eof = 1;
@@ -1730,8 +1756,8 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
 
         if (b0 == 0x01 && blk_len > 2)
         {
-            CNV_ReadByte(st, bh + 0); // TC
-            CNV_ReadByte(st, bh + 1); // Pack
+            CNV_SND_ReadByte(st, bh + 0); // TC
+            CNV_SND_ReadByte(st, bh + 1); // Pack
             if (*(bh + 1) != 0)
             {
                 st->eof = 1;
@@ -1751,10 +1777,10 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
         }
         else if (b0 == 0x03 && blk_len >= 3)
         {
-            CNV_ReadByte(st, bh + 0);
-            CNV_ReadByte(st, bh + 1);
-            CNV_ReadByte(st, bh + 2);
-            st->data_rem = (long)(*(bh + 0) | (*(bh + 1) << 8)) + 1L;
+            CNV_SND_ReadByte(st, bh + 0);
+            CNV_SND_ReadByte(st, bh + 1);
+            CNV_SND_ReadByte(st, bh + 2);
+            st->data_rem = (long)((unsigned long)*(bh + 0) | ((unsigned long)*(bh + 1) << 8)) + 1L;
             if (st->sample_rate <= 0)
             {
                 st->sample_rate = 1000000L / (256L - (long)*(bh + 2));
@@ -1763,9 +1789,9 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
         }
         else if (b0 == 0x06 && blk_len >= 2)
         {
-            CNV_ReadByte(st, bh + 0);
-            CNV_ReadByte(st, bh + 1);
-            cnt = (int)(*(bh + 0) | (*(bh + 1) << 8));
+            CNV_SND_ReadByte(st, bh + 0);
+            CNV_SND_ReadByte(st, bh + 1);
+            cnt = (int)((unsigned int)*(bh + 0) | ((unsigned int)*(bh + 1) << 8));
             st->voc_loop_cnt = (cnt == 0xFFFF || cnt < 0) ? 0 : cnt;
             st->voc_loop_pos = (st->file_pos - (long)(st->buf_len - st->buf_pos));
         }
@@ -1774,16 +1800,16 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
             if (st->voc_loop_cnt > 0 && st->voc_loop_pos > 0)
             {
                 st->voc_loop_cnt--;
-                CNV_SeekAbs(st, st->voc_loop_pos);
+                CNV_SND_SeekAbs(st, st->voc_loop_pos);
             }
         }
         else if (b0 == 0x08 && blk_len >= 4)
         {
-            CNV_ReadByte(st, bh + 0);
-            CNV_ReadByte(st, bh + 1);
-            CNV_ReadByte(st, bh + 2); // pack
-            CNV_ReadByte(st, bh + 3); // mode: 0 = mono, 1 = stereo
-            tc16 = (unsigned int)(*(bh + 0) | (*(bh + 1) << 8));
+            CNV_SND_ReadByte(st, bh + 0);
+            CNV_SND_ReadByte(st, bh + 1);
+            CNV_SND_ReadByte(st, bh + 2); // pack
+            CNV_SND_ReadByte(st, bh + 3); // mode: 0 = mono, 1 = stereo
+            tc16 = (unsigned int)((unsigned int)*(bh + 0) | ((unsigned int)*(bh + 1) << 8));
             st->src_channels = (*(bh + 3) == 1) ? 2 : 1;
             st->sample_rate  = (long)(256000000UL / ((unsigned long)st->src_channels * (65536UL - (unsigned long)tc16)));
         }
@@ -1791,12 +1817,15 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
         {
             for (i = 0; i < 12; i++)
             {
-                CNV_ReadByte(st, bh + i);
+                CNV_SND_ReadByte(st, bh + i);
             }
-            st->sample_rate  = (long)(*(bh + 0) | (*(bh + 1) << 8) | (*(bh + 2) << 16) | ((long)*(bh + 3) << 24));
+            st->sample_rate  = (long)((unsigned long)*(bh + 0) |
+                                     ((unsigned long)*(bh + 1) << 8) |
+                                     ((unsigned long)*(bh + 2) << 16) |
+                                     ((unsigned long)*(bh + 3) << 24));
             st->src_bits     = (int)*(bh + 4);
             st->src_channels = (int)*(bh + 5);
-            voc_fmt          = (int)(*(bh + 6) | (*(bh + 7) << 8));
+            voc_fmt          = (int)((unsigned int)*(bh + 6) | ((unsigned int)*(bh + 7) << 8));
             if ((voc_fmt != 0 && voc_fmt != 4) ||
                 (st->src_channels != 1 && st->src_channels != 2) ||
                 (st->src_bits != 8 && st->src_bits != 16))
@@ -1809,7 +1838,7 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
         else
         {
             skip_pos = (st->file_pos - (long)(st->buf_len - st->buf_pos)) + blk_len;
-            CNV_SeekAbs(st, skip_pos);
+            CNV_SND_SeekAbs(st, skip_pos);
         }
     }
 
@@ -1823,23 +1852,23 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
 
     if (st->src_bits == 16)
     {
-        if (st->data_rem < 2 || !CNV_ReadByte(st, &b0) || !CNV_ReadByte(st, &b1))
+        if (st->data_rem < 2 || !CNV_SND_ReadByte(st, &b0) || !CNV_SND_ReadByte(st, &b1))
         {
             st->eof = 1;
             return 0;
         }
         st->data_rem -= 2;
-        *out_l = (int)(short)(b0 | (b1 << 8));
+        *out_l = (int)(short)((unsigned int)b0 | ((unsigned int)b1 << 8));
 
         if (st->src_channels == 2)
         {
-            if (st->data_rem < 2 || !CNV_ReadByte(st, &b0) || !CNV_ReadByte(st, &b1))
+            if (st->data_rem < 2 || !CNV_SND_ReadByte(st, &b0) || !CNV_SND_ReadByte(st, &b1))
             {
                 st->eof = 1;
                 return 0;
             }
             st->data_rem -= 2;
-            *out_r = (int)(short)(b0 | (b1 << 8));
+            *out_r = (int)(short)((unsigned int)b0 | ((unsigned int)b1 << 8));
         }
         else
         {
@@ -1849,7 +1878,7 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
     }
     else
     {
-        if (!CNV_ReadByte(st, &b0))
+        if (!CNV_SND_ReadByte(st, &b0))
         {
             st->eof = 1;
             return 0;
@@ -1859,7 +1888,7 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
 
         if (st->src_channels == 2)
         {
-            if (!CNV_ReadByte(st, &b1))
+            if (!CNV_SND_ReadByte(st, &b1))
             {
                 st->eof = 1;
                 return 0;
@@ -1875,8 +1904,8 @@ static int CNV_NextFrame16(cnv_src_stream_t *st, int *out_l, int *out_r)
     }
 }
 
-// FX_ConvertSingleFileToADPCM() - Unified Mono/Stereo streaming -> ADPCM WAV
-static int FX_ConvertSingleFileToADPCM(const char *src_name, const char *dst_path,
+// CNV_SND_FX_ConvertSingleFileToADPCM() - Unified Mono/Stereo streaming -> ADPCM WAV
+static int CNV_SND_FX_ConvertSingleFileToADPCM(const char *src_name, const char *dst_path,
                                        int bits, long *out_orig_sz, long *out_new_sz)
 {
     long blocks, out_data_sz, total_frames, avg_bytes_sec;
@@ -1884,36 +1913,36 @@ static int FX_ConvertSingleFileToADPCM(const char *src_name, const char *dst_pat
     int smp_in[2], code_ch, b_in_blk;
     int predictor[2], step_index[2], bit_cnt[2], ch_byte[2];
     unsigned long bit_buf[2], smp_per_blk, frame_in_blk;
-    unsigned char blk_out[ADPCM_MAX_BLK_SZ];
-    unsigned char wav_hdr[ADPCM_WAV_HDR_SZ];
-    cnv_src_stream_t st;
+    unsigned char blk_out[CNV_SND_ADPCM_MAX_BLK_SZ];
+    unsigned char wav_hdr[CNV_SND_ADPCM_WAV_HDR_SZ];
+    cnv_snd_src_stream_t st;
     FILE *fout;
 
-    rc = CNV_OpenSource(&st, src_name);
+    rc = CNV_SND_OpenSource(&st, src_name);
     if (rc <= 0) return rc;
 
-    if (!CNV_NextFrame16(&st, &smp_in[0], &smp_in[1]))
+    if (!CNV_SND_NextFrame16(&st, &smp_in[0], &smp_in[1]))
     {
         kclose(st.fp);
-        CNV_LogSkip(src_name, "no_audio_samples", st.src_bits, st.src_channels);
+        CNV_SND_LogSkip(src_name, "no_audio_samples", st.src_bits, st.src_channels);
         return -1;
     }
 
     if      (st.sample_rate < 22050L) block_align = 256  * st.src_channels;
     else if (st.sample_rate < 44100L) block_align = 512  * st.src_channels;
     else                              block_align = 1024 * st.src_channels;
-    if (block_align > ADPCM_MAX_BLK_SZ) block_align = ADPCM_MAX_BLK_SZ;
+    if (block_align > CNV_SND_ADPCM_MAX_BLK_SZ) block_align = CNV_SND_ADPCM_MAX_BLK_SZ;
 
     fout = fopen(dst_path, "wb");
     if (!fout)
     {
         kclose(st.fp);
-        CNV_LogSkip(src_name, "fopen_dst_fail", 0, 0);
+        CNV_SND_LogSkip(src_name, "fopen_dst_fail", 0, 0);
         return -2;
     }
 
-    memset(wav_hdr, 0, ADPCM_WAV_HDR_SZ);
-    fwrite(wav_hdr, 1, ADPCM_WAV_HDR_SZ, fout);
+    memset(wav_hdr, 0, CNV_SND_ADPCM_WAV_HDR_SZ);
+    fwrite(wav_hdr, 1, CNV_SND_ADPCM_WAV_HDR_SZ, fout);
 
     step_index[0] = 0;
     step_index[1] = 0;
@@ -1946,7 +1975,7 @@ static int FX_ConvertSingleFileToADPCM(const char *src_name, const char *dst_pat
         // Unified frame loop for both Mono and Stereo (exact smp_per_blk frames)
         while (frame_in_blk < smp_per_blk)
         {
-            if (!CNV_NextFrame16(&st, &smp_in[0], &smp_in[1]))
+            if (!CNV_SND_NextFrame16(&st, &smp_in[0], &smp_in[1]))
             {
                 smp_in[0] = 0;
                 smp_in[1] = 0;
@@ -1958,7 +1987,7 @@ static int FX_ConvertSingleFileToADPCM(const char *src_name, const char *dst_pat
 
             for (ch = 0; ch < st.src_channels; ch++)
             {
-                code_ch = Encode_ADPCM_DVI_smp(smp_in[ch], bits, &predictor[ch], &step_index[ch]);
+                code_ch = CNV_SND_Encode_ADPCM_DVI_smp(smp_in[ch], bits, &predictor[ch], &step_index[ch]);
                 bit_buf[ch] |= ((unsigned long)code_ch) << bit_cnt[ch];
                 bit_cnt[ch] += bits;
 
@@ -1997,7 +2026,7 @@ static int FX_ConvertSingleFileToADPCM(const char *src_name, const char *dst_pat
         fwrite(blk_out, 1, (size_t)block_align, fout);
         blocks++;
 
-        if (!CNV_NextFrame16(&st, &smp_in[0], &smp_in[1])) break;
+        if (!CNV_SND_NextFrame16(&st, &smp_in[0], &smp_in[1])) break;
     }
 
     kclose(st.fp);
@@ -2005,7 +2034,7 @@ static int FX_ConvertSingleFileToADPCM(const char *src_name, const char *dst_pat
     avg_bytes_sec = (st.sample_rate * (long)block_align) / (long)smp_per_blk;
     if (avg_bytes_sec <= 0) avg_bytes_sec = 1;
 
-    memset(wav_hdr, 0, ADPCM_WAV_HDR_SZ);
+    memset(wav_hdr, 0, CNV_SND_ADPCM_WAV_HDR_SZ);
     memcpy(wav_hdr + 0,  "RIFF", 4);
     *(unsigned long *)(wav_hdr + 4)   = 52UL + (unsigned long)out_data_sz;
     memcpy(wav_hdr + 8,  "WAVE", 4);
@@ -2026,33 +2055,33 @@ static int FX_ConvertSingleFileToADPCM(const char *src_name, const char *dst_pat
     *(unsigned long *)(wav_hdr + 56)  = (unsigned long)out_data_sz;
 
     fseek(fout, 0L, SEEK_SET);
-    fwrite(wav_hdr, 1, ADPCM_WAV_HDR_SZ, fout);
+    fwrite(wav_hdr, 1, CNV_SND_ADPCM_WAV_HDR_SZ, fout);
     fclose(fout);
 
     *out_orig_sz = st.file_len;
-    *out_new_sz  = (long)ADPCM_WAV_HDR_SZ + out_data_sz;
+    *out_new_sz  = (long)CNV_SND_ADPCM_WAV_HDR_SZ + out_data_sz;
     return 1;
 }
 
-// FX_ConvertSingleADPCMToPCM() - Zero-allocache streaming Mono/Stereo -> VOC (0) or PCM WAV (1)
-static int FX_ConvertSingleADPCMToPCM(const char *src_name, const char *dst_path,
-                                      int out_wav_mode, long *out_orig_sz, long *out_new_sz)
+// CNV_SND_FX_ConvertSingleADPCMToPCM() - Zero-allocache streaming Mono/Stereo -> VOC (0) or PCM WAV (1)
+static int CNV_SND_FX_ConvertSingleADPCMToPCM(const char *src_name, const char *dst_path,
+                                              int out_wav_mode, long *out_orig_sz, long *out_new_sz)
 {
     long total_out_frames, out_data_sz, voc_blk_len;
     int smp_l, smp_r, tc, pcm_wpos, rc;
-    unsigned char wav_hdr[WAV_PCM_HDR_SZ];
-    unsigned char voc_hdr[VOC_STEREO_HDR_SZ];
+    unsigned char wav_hdr[CNV_SND_WAV_PCM_HDR_SZ];
+    unsigned char voc_hdr[CNV_SND_VOC_STEREO_HDR_SZ];
     unsigned char voc_eof;
-    cnv_src_stream_t st;
+    cnv_snd_src_stream_t st;
     FILE *fout;
 
-    rc = CNV_OpenSource(&st, src_name);
+    rc = CNV_SND_OpenSource(&st, src_name);
     if (rc <= 0) return rc;
 
-    if (!CNV_NextFrame16(&st, &smp_l, &smp_r))
+    if (!CNV_SND_NextFrame16(&st, &smp_l, &smp_r))
     {
         kclose(st.fp);
-        CNV_LogSkip(src_name, "no_audio_samples", st.src_bits, st.src_channels);
+        CNV_SND_LogSkip(src_name, "no_audio_samples", st.src_bits, st.src_channels);
         return -1;
     }
 
@@ -2060,49 +2089,52 @@ static int FX_ConvertSingleADPCMToPCM(const char *src_name, const char *dst_path
     if (!fout)
     {
         kclose(st.fp);
-        CNV_LogSkip(src_name, "fopen_dst_fail", 0, 0);
+        CNV_SND_LogSkip(src_name, "fopen_dst_fail", 0, 0);
         return -2;
     }
 
+    // Reserve placeholder header space at the start of the output file
     memset(voc_hdr, 0, sizeof(voc_hdr));
-    fwrite(voc_hdr, 1, out_wav_mode ? WAV_PCM_HDR_SZ
-                                    : ((st.src_channels == 2) ? VOC_STEREO_HDR_SZ : VOC_HDR_SZ), fout);
+    fwrite(voc_hdr, 1, out_wav_mode ? CNV_SND_WAV_PCM_HDR_SZ
+                                    : ((st.src_channels == 2) ? CNV_SND_VOC_STEREO_HDR_SZ : CNV_SND_VOC_HDR_SZ), fout);
 
     total_out_frames = 0;
     pcm_wpos         = 0;
 
+    // Stream decoded PCM samples into dedicated output buffer (avoids clobbering input cnv_snd_iobuf)
     do
     {
         if (smp_l > 32512)  smp_l = 32512;
         if (smp_l < -32768) smp_l = -32768;
-        s_cnv_iobuf[pcm_wpos++] = (unsigned char)(((smp_l + 128) >> 8) + 128);
+        cnv_snd_outbuf[pcm_wpos++] = (unsigned char)(((smp_l + 128) >> 8) + 128);
 
         if (st.src_channels == 2)
         {
             if (smp_r > 32512)  smp_r = 32512;
             if (smp_r < -32768) smp_r = -32768;
-            s_cnv_iobuf[pcm_wpos++] = (unsigned char)(((smp_r + 128) >> 8) + 128);
+            cnv_snd_outbuf[pcm_wpos++] = (unsigned char)(((smp_r + 128) >> 8) + 128);
         }
 
         total_out_frames++;
-        if (pcm_wpos >= (CNV_STREAM_BUFSZ - 4))
+        if (pcm_wpos >= (CNV_SND_STREAM_BUFSZ - 4))
         {
-            fwrite(s_cnv_iobuf, 1, (size_t)pcm_wpos, fout);
+            fwrite(cnv_snd_outbuf, 1, (size_t)pcm_wpos, fout);
             pcm_wpos = 0;
         }
-    } while (CNV_NextFrame16(&st, &smp_l, &smp_r));
+    } while (CNV_SND_NextFrame16(&st, &smp_l, &smp_r));
 
     if (pcm_wpos > 0)
     {
-        fwrite(s_cnv_iobuf, 1, (size_t)pcm_wpos, fout);
+        fwrite(cnv_snd_outbuf, 1, (size_t)pcm_wpos, fout);
     }
 
     kclose(st.fp);
     out_data_sz = total_out_frames * (long)st.src_channels;
 
+    // Seek back to offset 0 and patch final container header with exact byte/frame counts
     if (out_wav_mode)
     {
-        memset(wav_hdr, 0, WAV_PCM_HDR_SZ);
+        memset(wav_hdr, 0, CNV_SND_WAV_PCM_HDR_SZ);
         memcpy(wav_hdr + 0,  "RIFF", 4);
         *(unsigned long *)(wav_hdr + 4)   = 36UL + (unsigned long)out_data_sz;
         memcpy(wav_hdr + 8,  "WAVE", 4);
@@ -2118,13 +2150,15 @@ static int FX_ConvertSingleADPCMToPCM(const char *src_name, const char *dst_path
         *(unsigned long *)(wav_hdr + 40)  = (unsigned long)out_data_sz;
 
         fseek(fout, 0L, SEEK_SET);
-        fwrite(wav_hdr, 1, WAV_PCM_HDR_SZ, fout);
-        *out_new_sz = (long)WAV_PCM_HDR_SZ + out_data_sz;
+        fwrite(wav_hdr, 1, CNV_SND_WAV_PCM_HDR_SZ, fout);
+        *out_new_sz = (long)CNV_SND_WAV_PCM_HDR_SZ + out_data_sz;
     }
     else
     {
+        // Write Creative Voice terminator byte (0x00) at end of stream
         voc_eof = 0x00;
         fwrite(&voc_eof, 1, 1, fout);
+
         memset(voc_hdr, 0, sizeof(voc_hdr));
         memcpy(voc_hdr + 0, "Creative Voice File\x1A", 20);
         *(unsigned short *)(voc_hdr + 20) = 26;
@@ -2146,8 +2180,8 @@ static int FX_ConvertSingleADPCMToPCM(const char *src_name, const char *dst_path
             *(voc_hdr + 31) = 0;
 
             fseek(fout, 0L, SEEK_SET);
-            fwrite(voc_hdr, 1, VOC_HDR_SZ, fout);
-            *out_new_sz = (long)VOC_HDR_SZ + 1L + out_data_sz;
+            fwrite(voc_hdr, 1, CNV_SND_VOC_HDR_SZ, fout);
+            *out_new_sz = (long)CNV_SND_VOC_HDR_SZ + 1L + out_data_sz;
         }
         else
         {
@@ -2164,8 +2198,8 @@ static int FX_ConvertSingleADPCMToPCM(const char *src_name, const char *dst_path
             *(unsigned short *)(voc_hdr + 36) = 0x0000;
 
             fseek(fout, 0L, SEEK_SET);
-            fwrite(voc_hdr, 1, VOC_STEREO_HDR_SZ, fout);
-            *out_new_sz = (long)VOC_STEREO_HDR_SZ + 1L + out_data_sz;
+            fwrite(voc_hdr, 1, CNV_SND_VOC_STEREO_HDR_SZ, fout);
+            *out_new_sz = (long)CNV_SND_VOC_STEREO_HDR_SZ + 1L + out_data_sz;
         }
     }
 
@@ -2174,53 +2208,75 @@ static int FX_ConvertSingleADPCMToPCM(const char *src_name, const char *dst_path
     return 1;
 }
 
-static int FX_BatchAlreadySeen(const char *fname)
+// Returns: 0 = not seen, 1 = seen (exact match), 2 = overridden by root folder base name
+static int CNV_SND_FX_CheckSeenStatus(const char *fname, int is_grp)
 {
     int i;
-    char key[16];
+    char seen_base[16];
+    char full_key[16];
+    char base_key[16];
     char *dot;
 
-    strncpy(key, fname, 15);
-    *(key + 15) = '\0';
+    strncpy(full_key, fname, 15);
+    *(full_key + 15) = '\0';
 
-    if (cnv_override_basename)
+    strcpy(base_key, full_key);
+    dot = strrchr(base_key, '.');
+    if (dot != NULL)
     {
-        dot = strrchr(key, '.');
-        if (dot != NULL)
-        {
-            *dot = '\0';
-        }
+        *dot = '\0';
     }
 
-    for (i = 0; i < s_seen_count; i++)
+    // 1. Always avoid exact duplicate (e.g. MYSOUND.VOC/WAV in root vs MYSOUND.VOC in GRP)
+    for (i = 0; i < cnv_snd_seen_count; i++)
     {
-        if (stricmp(s_seen_files[i], key) == 0)
+        if (stricmp(cnv_snd_seen_files[i], full_key) == 0)
         {
             return 1;
         }
     }
-    if (s_seen_count < MAX_BATCH_FILES)
+
+    // 2. If /CNVSNDFOLDER is active and we are scanning GRP, check base name collision
+    if (is_grp && cnvsndoverfolder)
     {
-        strcpy(s_seen_files[s_seen_count], key);
-        s_seen_count++;
+        for (i = 0; i < cnv_snd_seen_count; i++)
+        {
+            strcpy(seen_base, cnv_snd_seen_files[i]);
+            dot = strrchr(seen_base, '.');
+            if (dot != NULL)
+            {
+                *dot = '\0';
+            }
+            if (stricmp(seen_base, base_key) == 0)
+            {
+                return 2; // Overridden by loose root file with different extension
+            }
+        }
+    }
+
+    if (!is_grp && cnv_snd_seen_count < CNV_SND_MAX_BATCH_FILES)
+    {
+        strcpy(cnv_snd_seen_files[cnv_snd_seen_count], full_key);
+        cnv_snd_seen_count++;
     }
     return 0;
 }
 
-static int FX_HasSoundExt(const char *fname)
+static int CNV_SND_FX_HasSoundExt(const char *fname)
 {
     const char *dot = strrchr(fname, '.');
     if (!dot) return 0;
     return (stricmp(dot, ".VOC") == 0 || stricmp(dot, ".WAV") == 0);
 }
 
-static void FX_RunBatchOverAllSoundFiles(int direction_mode, int param)
+static void CNV_SND_FX_RunBatchOverAllSoundFiles(int direction_mode, int param)
 {
-    int g, f, converted, skipped, res;
+    int g, f, i, converted, skipped, res, already_in_grp;
     long orig_sz, new_sz, total_orig, total_new;
     char fname[16];
-    char out_path[ADPCM_OUTPATH_LEN];
-    char base_name[ADPCM_BASENAME_LEN];
+    char out_path[CNV_SND_ADPCM_OUTPATH_LEN];
+    char base_name[CNV_SND_ADPCM_BASENAME_LEN];
+    char seen_base[16];
     char *dot_ptr;
     char *dir_name = (direction_mode == 0) ? "ADPCMCNV" : "PCMCONV";
     char *ext_str  = (direction_mode == 0) ? "WAV" : (param ? "WAV" : "VOC");
@@ -2228,60 +2284,25 @@ static void FX_RunBatchOverAllSoundFiles(int direction_mode, int param)
     unsigned rc;
     FILE *rep_fp;
 
-    s_skip_log_cnt = 0;
-    s_seen_count   = 0;
+    cnv_snd_skip_log_cnt = 0;
+    cnv_snd_seen_count   = 0;
     converted      = 0;
     skipped        = 0;
     total_orig     = 0;
     total_new      = 0;
 
     mkdir(dir_name);
+
     rep_fp = fopen("SNDCNVRP.TXT", "wt");
     if (rep_fp)
     {
         fprintf(rep_fp, "=== DUKE3D 2-WAY AUDIO CONVERTER REPORT ===\n");
-        fprintf(rep_fp, "Mode: %s | Param: %d | Output dir: %s\\\n\n",
-                (direction_mode == 0) ? "SND2WAVAD" : "ADPCMTOPCM", param, dir_name);
+        fprintf(rep_fp, "Mode: %s | Param: %d | FolderOverride: %d | Output dir: %s\\\n\n",
+                (direction_mode == 0) ? "SND2WAVAD" : "ADPCMTOPCM",
+                param, (int)cnvsndoverfolder, dir_name);
     }
 
-    // 1. Scan loose *.VOC and *.WAV in game root directory first (overrides GRP!)
-    for (g = 0; g < 2; g++)
-    {
-        rc = _dos_findfirst((g == 0) ? "*.VOC" : "*.WAV", _A_NORMAL | _A_RDONLY | _A_ARCH, &ff);
-        while (rc == 0)
-        {
-            if (!FX_BatchAlreadySeen(ff.name))
-            {
-                strncpy(base_name, ff.name, ADPCM_BASENAME_LEN - 1);
-                base_name[ADPCM_BASENAME_LEN - 1] = '\0';
-                dot_ptr = strrchr(base_name, '.');
-                if (dot_ptr) *dot_ptr = '\0';
-                sprintf(out_path, "%s\\%s.%s", dir_name, base_name, ext_str);
-
-                res = (direction_mode == 0)
-                    ? FX_ConvertSingleFileToADPCM(ff.name, out_path, param, &orig_sz, &new_sz)
-                    : FX_ConvertSingleADPCMToPCM(ff.name, out_path, param, &orig_sz, &new_sz);
-
-                if (res == 1)
-                {
-                    converted++;
-                    total_orig += orig_sz;
-                    total_new  += new_sz;
-                    printf("  [ROOT] %-14s -> %-22s (%ld -> %ld B)\n",
-                           ff.name, out_path, orig_sz, new_sz);
-                    if (rep_fp)
-                    {
-                        fprintf(rep_fp, "  [ROOT] %-14s -> %-22s (%ld -> %ld B)\n",
-                                ff.name, out_path, orig_sz, new_sz);
-                    }
-                }
-                else if (res < 0) skipped++;
-            }
-            rc = _dos_findnext(&ff);
-        }
-    }
-
-    // 2. Scan ALL files inside all loaded .GRP archives
+    // 1. Scan ALL files inside all loaded .GRP archives first
     for (g = 0; g < numgroupfiles; g++)
     {
         if (gfilelist[g] == NULL) continue;
@@ -2289,18 +2310,35 @@ static void FX_RunBatchOverAllSoundFiles(int direction_mode, int param)
         {
             memcpy(fname, gfilelist[g] + (f * 16), 12);
             *(fname + 12) = '\0';
-            if (!FX_HasSoundExt(fname)) continue;
-            if (FX_BatchAlreadySeen(fname)) continue;
+            if (!CNV_SND_FX_HasSoundExt(fname)) continue;
 
-            strncpy(base_name, fname, ADPCM_BASENAME_LEN - 1);
-            base_name[ADPCM_BASENAME_LEN - 1] = '\0';
+            // Skip exact duplicate across multiple GRP files
+            already_in_grp = 0;
+            for (i = 0; i < cnv_snd_seen_count; i++)
+            {
+                if (stricmp(cnv_snd_seen_files[i], fname) == 0)
+                {
+                    already_in_grp = 1;
+                    break;
+                }
+            }
+            if (already_in_grp) continue;
+
+            if (cnv_snd_seen_count < CNV_SND_MAX_BATCH_FILES)
+            {
+                strcpy(cnv_snd_seen_files[cnv_snd_seen_count], fname);
+                cnv_snd_seen_count++;
+            }
+
+            strncpy(base_name, fname, CNV_SND_ADPCM_BASENAME_LEN - 1);
+            *(base_name + CNV_SND_ADPCM_BASENAME_LEN - 1) = '\0';
             dot_ptr = strrchr(base_name, '.');
             if (dot_ptr) *dot_ptr = '\0';
             sprintf(out_path, "%s\\%s.%s", dir_name, base_name, ext_str);
 
             res = (direction_mode == 0)
-                ? FX_ConvertSingleFileToADPCM(fname, out_path, param, &orig_sz, &new_sz)
-                : FX_ConvertSingleADPCMToPCM(fname, out_path, param, &orig_sz, &new_sz);
+                ? CNV_SND_FX_ConvertSingleFileToADPCM(fname, out_path, param, &orig_sz, &new_sz)
+                : CNV_SND_FX_ConvertSingleADPCMToPCM(fname, out_path, param, &orig_sz, &new_sz);
 
             if (res == 1)
             {
@@ -2319,19 +2357,83 @@ static void FX_RunBatchOverAllSoundFiles(int direction_mode, int param)
         }
     }
 
+    // 2. Scan loose *.VOC and *.WAV in game root directory
+    for (g = 0; g < 2; g++)
+    {
+        rc = _dos_findfirst((g == 0) ? "*.VOC" : "*.WAV", _A_NORMAL | _A_RDONLY | _A_ARCH, &ff);
+        while (rc == 0)
+        {
+            strncpy(base_name, ff.name, CNV_SND_ADPCM_BASENAME_LEN - 1);
+            *(base_name + CNV_SND_ADPCM_BASENAME_LEN - 1) = '\0';
+            dot_ptr = strrchr(base_name, '.');
+            if (dot_ptr) *dot_ptr = '\0';
+
+            // Check if this base name was already converted from GRP
+            already_in_grp = 0;
+            for (i = 0; i < cnv_snd_seen_count; i++)
+            {
+                strcpy(seen_base, cnv_snd_seen_files[i]);
+                dot_ptr = strrchr(seen_base, '.');
+                if (dot_ptr) *dot_ptr = '\0';
+                if (stricmp(seen_base, base_name) == 0)
+                {
+                    already_in_grp = 1;
+                    break;
+                }
+            }
+
+            if (already_in_grp && !cnvsndoverfolder)
+            {
+                printf("  [SKIP] %-14s -> skipped (override disabled, GRP kept)\n", ff.name);
+                if (rep_fp)
+                {
+                    fprintf(rep_fp, "  [SKIP] %-14s -> skipped (override disabled, GRP kept)\n", ff.name);
+                }
+                rc = _dos_findnext(&ff);
+                continue;
+            }
+
+            sprintf(out_path, "%s\\%s.%s", dir_name, base_name, ext_str);
+
+            res = (direction_mode == 0)
+                ? CNV_SND_FX_ConvertSingleFileToADPCM(ff.name, out_path, param, &orig_sz, &new_sz)
+                : CNV_SND_FX_ConvertSingleADPCMToPCM(ff.name, out_path, param, &orig_sz, &new_sz);
+
+            if (res == 1)
+            {
+                if (!already_in_grp) converted++;
+                total_orig += orig_sz;
+                total_new  += new_sz;
+                printf("  [%s] %-14s -> %-22s (%ld -> %ld B)\n",
+                       already_in_grp ? "OVRD" : "ROOT",
+                       ff.name, out_path, orig_sz, new_sz);
+                if (rep_fp)
+                {
+                    fprintf(rep_fp, "  [%s] %-14s -> %-22s (%ld -> %ld B)\n",
+                            already_in_grp ? "OVRD" : "ROOT",
+                            ff.name, out_path, orig_sz, new_sz);
+                }
+            }
+            else if (res < 0) skipped++;
+
+            rc = _dos_findnext(&ff);
+        }
+        _dos_findclose(&ff);
+    }
+
     printf("[BATCH CNV] Done! Converted: %d, Skipped: %d | Total: %ld KB -> %ld KB\n",
            converted, skipped, total_orig >> 10, total_new >> 10);
 
-    if (s_skip_log_cnt > 0)
+    if (cnv_snd_skip_log_cnt > 0)
     {
-        printf("\n--- Skipped files report (%d logged) ---\n", s_skip_log_cnt);
-        for (f = 0; f < s_skip_log_cnt; f++)
+        printf("\n--- Skipped files report (%d logged) ---\n", cnv_snd_skip_log_cnt);
+        for (f = 0; f < cnv_snd_skip_log_cnt; f++)
         {
-            printf("%s\n", s_skip_log[f]);
+            printf("%s\n", cnv_snd_skip_log[f]);
         }
-        if (skipped > s_skip_log_cnt)
+        if (skipped > cnv_snd_skip_log_cnt)
         {
-            printf("  ... and %d more skipped files.\n", skipped - s_skip_log_cnt);
+            printf("  ... and %d more skipped files.\n", skipped - cnv_snd_skip_log_cnt);
         }
     }
 
@@ -2339,16 +2441,16 @@ static void FX_RunBatchOverAllSoundFiles(int direction_mode, int param)
     {
         fprintf(rep_fp, "\nSummary: Converted = %d, Skipped = %d | Total: %ld KB -> %ld KB\n",
                 converted, skipped, total_orig >> 10, total_new >> 10);
-        if (s_skip_log_cnt > 0)
+        if (cnv_snd_skip_log_cnt > 0)
         {
-            fprintf(rep_fp, "\n--- Skipped files (%d) ---\n", s_skip_log_cnt);
-            for (f = 0; f < s_skip_log_cnt; f++)
+            fprintf(rep_fp, "\n--- Skipped files (%d) ---\n", cnv_snd_skip_log_cnt);
+            for (f = 0; f < cnv_snd_skip_log_cnt; f++)
             {
-                fprintf(rep_fp, "%s\n", s_skip_log[f]);
+                fprintf(rep_fp, "%s\n", cnv_snd_skip_log[f]);
             }
-            if (skipped > s_skip_log_cnt)
+            if (skipped > cnv_snd_skip_log_cnt)
             {
-                fprintf(rep_fp, "  ... and %d more skipped files.\n", skipped - s_skip_log_cnt);
+                fprintf(rep_fp, "  ... and %d more skipped files.\n", skipped - cnv_snd_skip_log_cnt);
             }
         }
         fclose(rep_fp);
@@ -2356,18 +2458,17 @@ static void FX_RunBatchOverAllSoundFiles(int direction_mode, int param)
     }
 }
 
-void FX_BatchConvertSoundsToADPCM(int target_bits)
+void CNV_SND_FX_BatchConvertSoundsToADPCM(int target_bits)
 {
     if (target_bits < 2 || target_bits > 5) target_bits = 4;
     printf("\n[CNVSND2WAVAD] Converting ALL root + GRP VOC/WAV files to %d-bit ADPCM...\n", target_bits);
-    FX_RunBatchOverAllSoundFiles(0, target_bits);
+    CNV_SND_FX_RunBatchOverAllSoundFiles(0, target_bits);
 }
 
-void FX_BatchConvertADPCMToPCM(int out_wav_mode)
+void CNV_SND_FX_BatchConvertADPCMToPCM(int out_wav_mode)
 {
-    printf("\n[CNVADPCMTOPCM] Decoding ALL root + GRP ADPCM WAVs to %s...\n",
-           out_wav_mode ? "WAV" : "VOC");
-    FX_RunBatchOverAllSoundFiles(1, out_wav_mode);
+    printf("\n[CNVADPCMTOPCM] Decoding ALL root + GRP ADPCM WAVs to %s...\n", out_wav_mode ? "WAV" : "VOC");
+    CNV_SND_FX_RunBatchOverAllSoundFiles(1, out_wav_mode);
 }
 
 //-----------------------------------------------------------------------------

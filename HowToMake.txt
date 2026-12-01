@@ -51,6 +51,22 @@ D07LQ2X.exe
 D07LQ2X is compiled for 386 including all C and asm refactored
 code, so that should run.
 ===========================================================================
+v0.35 changes (December 1, 2026):
+1) Fix ADPCM to PCM converter:
+- the files are now same length and have no crackling/popping artifacts;
+- same name but other extension sound files found by the sound converter
+  will REPLACE the ones found inside GRP;
+- rake up the sound converter code;
+===========================================================================
+v0.34 changes (December 1, 2026):
+1) ADPCM stream overhaul:
+- since multivoc and fx_man now compile and come with native ADPCM support;
+- use the same sound streaming engine used both for ingame sfx
+  (if file is > 256kb) and animations;
+- increase stream file handles from 8 to 32;
+- try to add stereo support to built-in VOC2WAV converter;
+- fix loud attack on distant sounds;
+===========================================================================
 v0.33 changes (November 30, 2026)
 1) Add ingame IMA/DVI ADPCM WAV support, with RAM consumption = file size;
 2) Add experimental way to stream it in game (from RAM only, UNUSED now):
