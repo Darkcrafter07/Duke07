@@ -65,6 +65,7 @@ int   MV_VoicePlaying( int handle );
 int   MV_KillAllVoices( void );
 int   MV_Kill( int handle );
 int   MV_VoicesPlaying( void );
+int   MV_GetPosition( int handle, unsigned long *position );
 int   MV_VoiceAvailable( int priority );
 int   MV_SetPitch( int handle, int pitchoffset );
 int   MV_SetFrequency( int handle, int frequency );
@@ -91,6 +92,13 @@ int   MV_PlayLoopedRaw( char *ptr, unsigned long length,
          char *loopstart, char *loopend, unsigned rate, int pitchoffset,
          int vol, int left, int right, int priority,
          unsigned long callbackval );
+int   MV_PlayRaw16( char *ptr, unsigned long length,
+         unsigned rate, int pitchoffset, int vol, int left,
+         int right, int priority, unsigned long callbackval );
+int   MV_PlayLoopedRaw16( char *ptr, unsigned long length,
+         long loopstart, long loopend, unsigned rate,
+         int pitchoffset, int vol, int left, int right,
+         int priority, unsigned long callbackval );
 int   MV_PlayWAV( char *ptr, int pitchoffset, int vol, int left,
          int right, int priority, unsigned long callbackval );
 int   MV_PlayWAV3D( char *ptr, int pitchoffset, int angle, int distance,
@@ -104,6 +112,20 @@ int   MV_PlayVOC( char *ptr, int pitchoffset, int vol, int left, int right,
          int priority, unsigned long callbackval );
 int   MV_PlayLoopedVOC( char *ptr, long loopstart, long loopend,
          int pitchoffset, int vol, int left, int right, int priority,
+         unsigned long callbackval );
+int   MV_PlayRaw3D( char *ptr, unsigned long length, unsigned rate,
+         int pitchoffset, int angle, int distance, int priority,
+         unsigned long callbackval );
+int   MV_PlayRaw163D( char *ptr, unsigned long length, unsigned rate,
+         int pitchoffset, int angle, int distance, int priority,
+         unsigned long callbackval );
+int   MV_PlayLoopedRaw3D( char *ptr, unsigned long length,
+         char *loopstart, char *loopend, unsigned rate,
+         int pitchoffset, int angle, int distance, int priority,
+         unsigned long callbackval );
+int   MV_PlayLoopedRaw163D( char *ptr, unsigned long length,
+         long loopstart, long loopend, unsigned rate,
+         int pitchoffset, int angle, int distance, int priority,
          unsigned long callbackval );
 void  MV_CreateVolumeTable( int index, int volume, int MaxVolume );
 void  MV_SetVolume( int volume );

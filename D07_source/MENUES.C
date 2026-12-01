@@ -3690,7 +3690,7 @@ ENDOFANIMLOOP:
     clearsoundlocks();
     ANIM_FreeAnim();
     suckcache(anim);
-    suckcache(sound_stream_ctx);
+    	//suckcache(sound_stream_ctx); // not needed anymore
     isplayinganmsnd = 0; // stopped playing an ANM sound via streaming
     walock[MAXTILES - 3 - t] = 1;
 }

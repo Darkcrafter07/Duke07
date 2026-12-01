@@ -38,7 +38,7 @@
 #define MAXGROUPFILES 4     //Warning: Fix groupfil if this is changed
 #define MAXOPENFILES 64     //Warning: Fix filehan if this is changed
 #define MAXCACHEOBJECTS 9216
-#define MAX_STREAM_HANDLES 8
+#define MAX_STREAM_HANDLES 32
 
 static long cachesize = 0;
 long cachecount = 0;
@@ -460,10 +460,23 @@ kclose(long handle)
 //******************************************************************************
 
 // Non-full RAM open file from group archive or disk in their own OS file handles
-static int  g_stream_fd[MAX_STREAM_HANDLES]   = { -1, -1, -1, -1, -1, -1, -1, -1 };
-static long g_stream_base[MAX_STREAM_HANDLES] = {  0,  0,  0,  0,  0,  0,  0,  0 };
-static long g_stream_size[MAX_STREAM_HANDLES] = {  0,  0,  0,  0,  0,  0,  0,  0 };
-static long g_stream_pos[MAX_STREAM_HANDLES]  = {  0,  0,  0,  0,  0,  0,  0,  0 };
+static int  g_stream_fd[MAX_STREAM_HANDLES]   =
+{
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+};
+static long g_stream_base[MAX_STREAM_HANDLES] =
+{    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
+};
+static long g_stream_size[MAX_STREAM_HANDLES] =
+{    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
+};
+static long g_stream_pos[MAX_STREAM_HANDLES]  =
+{    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
+};
 
 kopen4group_stream(char *filename)
 {
@@ -489,7 +502,17 @@ kopen4group_stream(char *filename)
         return -1;
     }
 
-    // 1. Search inside loaded GRP files
+    // 1. First check standalone file on disk (overrides GRP archive entries)
+    g_stream_fd[slot] = open(filename, O_BINARY | O_RDONLY);
+    if (g_stream_fd[slot] != -1)
+    {
+        g_stream_base[slot] = 0;
+        g_stream_size[slot] = filelength(g_stream_fd[slot]);
+        g_stream_pos[slot]  = 0;
+        return slot;
+    }
+
+    // 2. Fallback: search inside loaded GRP files
     for (k = (numgroupfiles - 1); k >= 0; k--)
     {
         if (groupfil[k] != -1)
@@ -528,16 +551,6 @@ kopen4group_stream(char *filename)
                 return slot;
             }
         }
-    }
-
-    // 2. Fallback: standalone file on disk
-    g_stream_fd[slot] = open(filename, O_BINARY | O_RDONLY);
-    if (g_stream_fd[slot] != -1)
-    {
-        g_stream_base[slot] = 0;
-        g_stream_size[slot] = filelength(g_stream_fd[slot]);
-        g_stream_pos[slot]  = 0;
-        return slot;
     }
 
     return -1;

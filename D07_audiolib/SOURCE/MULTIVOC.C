@@ -1303,6 +1303,70 @@ VoiceNode *MV_GetVoice
 
 
 /*---------------------------------------------------------------------
+   Function: MV_GetPosition
+
+   Returns the current byte offset of the playing voice relative to
+   the start of its buffer (LoopStart or NextBlock base).
+---------------------------------------------------------------------*/
+
+int MV_GetPosition
+   (
+   int handle,
+   unsigned long *position
+   )
+
+   {
+   char *base;
+   unsigned flags;
+   unsigned long byte_pos;
+   VoiceNode *voice;
+
+   if ( !MV_Installed )
+      {
+      MV_SetErrorCode( MV_NotInstalled );
+      return( MV_Error );
+      }
+
+   flags = DisableInterrupts();
+
+   voice = MV_GetVoice( handle );
+   if ( voice == NULL )
+      {
+      RestoreInterrupts( flags );
+      MV_SetErrorCode( MV_VoiceNotFound );
+      return( MV_Error );
+      }
+
+   base = ( voice->LoopStart != NULL ) ? voice->LoopStart : voice->NextBlock;
+   if ( voice->sound != NULL && base != NULL && voice->sound >= base )
+      {
+      byte_pos = ( unsigned long )( voice->sound - base );
+      if ( voice->bits == 16 )
+         {
+         byte_pos += ( voice->position >> 16 ) << 1;
+         }
+      else
+         {
+         byte_pos += ( voice->position >> 16 );
+         }
+      }
+   else
+      {
+      byte_pos = 0;
+      }
+
+   RestoreInterrupts( flags );
+
+   if ( position != NULL )
+      {
+      *position = byte_pos;
+      }
+
+   return( MV_Ok );
+   }
+
+
+/*---------------------------------------------------------------------
    Function: MV_VoicePlaying
 
    Checks if the voice associated with the specified handle is
@@ -1735,12 +1799,10 @@ static void MV_SetVoiceMixMode
          break;
 
       case T_8BITS | T_16BITSOURCE | T_LEFTQUIET :
-         MV_LeftVolume = MV_RightVolume;
          voice->mix = MV_Mix8BitMono16;
          break;
 
       case T_8BITS | T_LEFTQUIET :
-         MV_LeftVolume = MV_RightVolume;
          voice->mix = MV_Mix8BitMono;
          break;
 
@@ -1769,12 +1831,10 @@ static void MV_SetVoiceMixMode
          break;
 
       case T_16BITSOURCE | T_LEFTQUIET :
-         MV_LeftVolume = MV_RightVolume;
          voice->mix = MV_Mix16BitMono16;
          break;
 
       case T_LEFTQUIET :
-         MV_LeftVolume = MV_RightVolume;
          voice->mix = MV_Mix16BitMono;
          break;
 
@@ -2586,6 +2646,7 @@ int MV_PlayLoopedRaw
    voice->bits        = 8;
    voice->GetSound    = MV_GetNextRawBlock;
    voice->Playing     = TRUE;
+   voice->sound       = ptr;
    voice->NextBlock   = ptr;
    voice->position    = 0;
    voice->BlockLength = length;
@@ -2603,6 +2664,313 @@ int MV_PlayLoopedRaw
    MV_PlayVoice( voice );
 
    return( voice->handle );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: MV_PlayLoopedRaw
+
+   Begin playback of sound data with the given sound levels and
+   priority.
+---------------------------------------------------------------------*/
+
+int MV_PlayRaw16
+   (
+   char *ptr,
+   unsigned long length,
+   unsigned rate,
+   int   pitchoffset,
+   int   vol,
+   int   left,
+   int   right,
+   int   priority,
+   unsigned long callbackval
+   )
+
+   {
+   int status;
+
+   status = MV_PlayLoopedRaw16( ptr, length, -1, -1, rate, pitchoffset,
+      vol, left, right, priority, callbackval );
+
+   return( status );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: MV_PlayLoopedRaw16
+
+   Begin playback of 16-bit signed PCM sound data with the given sound
+   levels and priority. Length, loopstart and loopend are in bytes.
+---------------------------------------------------------------------*/
+
+int MV_PlayLoopedRaw16
+   (
+   char *ptr,
+   unsigned long length,
+   long  loopstart,
+   long  loopend,
+   unsigned rate,
+   int   pitchoffset,
+   int   vol,
+   int   left,
+   int   right,
+   int   priority,
+   unsigned long callbackval
+   )
+
+   {
+   VoiceNode *voice;
+   unsigned long samples;
+
+   if ( !MV_Installed )
+      {
+      MV_SetErrorCode( MV_NotInstalled );
+      return( MV_Error );
+      }
+
+   // Request a voice from the voice pool
+   voice = MV_AllocVoice( priority );
+   if ( voice == NULL )
+      {
+      MV_SetErrorCode( MV_NoVoices );
+      return( MV_Error );
+      }
+
+   length &= ~1UL;
+   samples = length >> 1;
+
+   voice->wavetype    = Raw;
+   voice->bits        = 16;
+   voice->GetSound    = MV_GetNextRawBlock;
+   voice->Playing     = TRUE;
+   voice->NextBlock   = ptr;
+   voice->position    = 0;
+   voice->BlockLength = samples;
+   voice->length      = 0;
+   voice->next        = NULL;
+   voice->prev        = NULL;
+   voice->priority    = priority;
+   voice->callbackval = callbackval;
+   voice->LoopStart   = ptr + loopstart;
+   voice->LoopEnd     = ptr + loopend;
+   voice->LoopSize    = ( ( loopend - loopstart ) >> 1 ) + 1;
+
+   if ( ( loopstart >= ( long )length ) || ( loopstart < 0 ) )
+      {
+      voice->LoopStart = NULL;
+      voice->LoopEnd   = NULL;
+      }
+
+   MV_SetVoicePitch( voice, rate, pitchoffset );
+   MV_SetVoiceVolume( voice, vol, left, right );
+   MV_PlayVoice( voice );
+
+   return( voice->handle );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: MV_PlayRaw3D
+
+   Begin playback of 8-bit unsigned PCM sound data at specified angle
+   and distance.
+---------------------------------------------------------------------*/
+
+int MV_PlayRaw3D
+   (
+   char *ptr,
+   unsigned long length,
+   unsigned rate,
+   int pitchoffset,
+   int angle,
+   int distance,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int left;
+   int right;
+   int mid;
+   int volume;
+   int status;
+
+   if ( !MV_Installed )
+      {
+      MV_SetErrorCode( MV_NotInstalled );
+      return( MV_Error );
+      }
+
+   if ( distance < 0 )
+      {
+      distance  = -distance;
+      angle    += MV_NumPanPositions / 2;
+      }
+
+   volume = MIX_VOLUME( distance );
+
+   // Ensure angle is within 0 - 31
+   angle &= MV_MaxPanPosition;
+
+   left  = MV_PanTable[ angle ][ volume ].left;
+   right = MV_PanTable[ angle ][ volume ].right;
+   mid   = max( 0, 255 - distance );
+
+   status = MV_PlayLoopedRaw( ptr, length, NULL, NULL, rate, pitchoffset, mid, left,
+      right, priority, callbackval );
+
+   return( status );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: MV_PlayRaw163D
+
+   Begin playback of 16-bit signed PCM sound data at specified angle
+   and distance. Length is specified in bytes.
+---------------------------------------------------------------------*/
+
+int MV_PlayRaw163D
+   (
+   char *ptr,
+   unsigned long length,
+   unsigned rate,
+   int pitchoffset,
+   int angle,
+   int distance,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int left;
+   int right;
+   int mid;
+   int volume;
+   int status;
+
+   if ( !MV_Installed )
+      {
+      MV_SetErrorCode( MV_NotInstalled );
+      return( MV_Error );
+      }
+
+   if ( distance < 0 )
+      {
+      distance  = -distance;
+      angle    += MV_NumPanPositions / 2;
+      }
+
+   volume = MIX_VOLUME( distance );
+
+   // Ensure angle is within 0 - 31
+   angle &= MV_MaxPanPosition;
+
+   left  = MV_PanTable[ angle ][ volume ].left;
+   right = MV_PanTable[ angle ][ volume ].right;
+   mid   = max( 0, 255 - distance );
+
+   status = MV_PlayLoopedRaw16( ptr, length, -1, -1, rate, pitchoffset, mid, left,
+      right, priority, callbackval );
+
+   return( status );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: MV_PlayLoopedRaw3D
+
+   Begin playback of looped 8-bit unsigned PCM sound data at specified
+   angle and distance.
+---------------------------------------------------------------------*/
+
+int MV_PlayLoopedRaw3D
+   (
+   char *ptr,
+   unsigned long length,
+   char *loopstart,
+   char *loopend,
+   unsigned rate,
+   int pitchoffset,
+   int angle,
+   int distance,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int left, right, mid, volume;
+
+   if ( !MV_Installed )
+      {
+      MV_SetErrorCode( MV_NotInstalled );
+      return( MV_Error );
+      }
+
+   if ( distance < 0 )
+      {
+      distance  = -distance;
+      angle    += MV_NumPanPositions / 2;
+      }
+
+   volume = MIX_VOLUME( distance );
+   angle &= MV_MaxPanPosition;
+
+   left  = MV_PanTable[ angle ][ volume ].left;
+   right = MV_PanTable[ angle ][ volume ].right;
+   mid   = max( 0, 255 - distance );
+
+   return MV_PlayLoopedRaw( ptr, length, loopstart, loopend, rate,
+      pitchoffset, mid, left, right, priority, callbackval );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: MV_PlayLoopedRaw163D
+
+   Begin playback of looped 16-bit signed PCM sound data at specified
+   angle and distance. Length, loopstart and loopend are in bytes.
+---------------------------------------------------------------------*/
+
+int MV_PlayLoopedRaw163D
+   (
+   char *ptr,
+   unsigned long length,
+   long loopstart,
+   long loopend,
+   unsigned rate,
+   int pitchoffset,
+   int angle,
+   int distance,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int left, right, mid, volume;
+
+   if ( !MV_Installed )
+      {
+      MV_SetErrorCode( MV_NotInstalled );
+      return( MV_Error );
+      }
+
+   if ( distance < 0 )
+      {
+      distance  = -distance;
+      angle    += MV_NumPanPositions / 2;
+      }
+
+   volume = MIX_VOLUME( distance );
+   angle &= MV_MaxPanPosition;
+
+   left  = MV_PanTable[ angle ][ volume ].left;
+   right = MV_PanTable[ angle ][ volume ].right;
+   mid   = max( 0, 255 - distance );
+
+   return MV_PlayLoopedRaw16( ptr, length, loopstart, loopend, rate,
+      pitchoffset, mid, left, right, priority, callbackval );
    }
 
 

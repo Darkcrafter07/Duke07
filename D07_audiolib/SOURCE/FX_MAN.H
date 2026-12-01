@@ -121,8 +121,30 @@ int FX_PlayRaw( char *ptr, unsigned long length, unsigned rate,
 int FX_PlayLoopedRaw( char *ptr, unsigned long length, char *loopstart,
        char *loopend, unsigned rate, int pitchoffset, int vol, int left,
        int right, int priority, unsigned long callbackval );
+int FX_PlayRaw16( char *ptr, unsigned long length, unsigned rate,
+       int pitchoffset, int vol, int left, int right, int priority,
+       unsigned long callbackval );
+int FX_PlayLoopedRaw16( char *ptr, unsigned long length,
+       long loopstart, long loopend, unsigned rate,
+       int pitchoffset, int vol, int left, int right,
+       int priority, unsigned long callbackval );
+int FX_PlayRaw3D( char *ptr, unsigned long length, unsigned rate,
+       int pitchoffset, int angle, int distance, int priority,
+       unsigned long callbackval );
+int FX_PlayRaw163D( char *ptr, unsigned long length, unsigned rate,
+       int pitchoffset, int angle, int distance, int priority,
+       unsigned long callbackval );
+int FX_PlayLoopedRaw3D( char *ptr, unsigned long length,
+       char *loopstart, char *loopend, unsigned rate,
+       int pitchoffset, int angle, int distance, int priority,
+       unsigned long callbackval );
+int FX_PlayLoopedRaw163D( char *ptr, unsigned long length,
+       long loopstart, long loopend, unsigned rate,
+       int pitchoffset, int angle, int distance, int priority,
+       unsigned long callbackval );
 int FX_Pan3D( int handle, int angle, int distance );
 int FX_SoundActive( int handle );
+int FX_GetPosition( int handle, unsigned long *position );
 int FX_SoundsPlaying( void );
 int FX_StopSound( int handle );
 int FX_StopAllSounds( void );

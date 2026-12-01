@@ -112,6 +112,7 @@ char midforcestream = 0;  // Set to 1 by /MIDFORCESTREAM to force streaming even
 char lowram = 0;          // Set low-RAM mode to reduce big tiles to save RAM (more pixelization)
 char lowramnocache = 0;   // Do NOT dump downscaled tilepics in ARD files on a disk if set
 char lowramforced = 0;
+char cnv_override_basename = 0;
 long midslicesize_kb = 0; // Set via /MIDSLICESIZE# (in KB, 0 = auto)
 
 // 2-way PCM VOC/WAV to DVI/IMA WAV converter
@@ -7011,6 +7012,7 @@ void comlinehelp(char **argv)
         "  /MIDSLICESIZE#    Force MIDI slice size in KB (16-1024, e.g. 32)",
         "  /CNVSND2WAVAD[2-5] Convert GRP/root sounds DVI ADPCM WAV (2-5 bit)",
         "  /CNVADPCMTOPCM[0-1] Decode ADPCM WAVs to PCM (0=VOC, 1=WAV)",
+        "  /CNVSNDFOLDER     Root folder files override GRP sounds by base name",
         "",
         "Video & Hardware Options:",
         "  /SETUP            Launch setup configuration",
@@ -7114,7 +7116,8 @@ void checkcommandline(int argc,char **argv)
 {
     long kb = 0, lvltxtdegrad = 1;
     short i, j;
-    char *c, *num_ptr, bch, mch;
+    char bch, mch;
+    char *c, *num_ptr, *nxt_arg;
 
     i = 1;
 
@@ -7232,34 +7235,46 @@ void checkcommandline(int argc,char **argv)
                         break;
                     case 'c':
                     case 'C':
+                        if (stricmp(c, "cnvsndfolder") == 0)
+                        {
+                            cnv_override_basename = 1;
+                            puts("Sound batch converter: root files override GRP sounds by base name.");
+                            break;
+                        }
                         if (strnicmp(c, "cnvsnd2wavad", 12) == 0)
                         {
-                            bch = *(c + 12);
+                            num_ptr = c + 12;
+                            if (*num_ptr == '=' || *num_ptr == ':')
+                                num_ptr++;
+                            bch = *num_ptr;
                             if (bch == '\0' && (i + 1) < argc)
                             {
-                                bch = argv[i + 1][0];
-                                if (bch >= '2' && bch <= '5' && argv[i + 1][1] == '\0')
-                                    i++; // consume next argument
+                                nxt_arg = argv[i + 1];
+                                if (*nxt_arg >= '2' && *nxt_arg <= '5' && *(nxt_arg + 1) == '\0')
+                                {
+                                    bch = *nxt_arg;
+                                    i++;
+                                }
                             }
-                            if (bch >= '2' && bch <= '5')
-                                cnv_adpcm_bits = bch - '0';
-                            else
-                                cnv_adpcm_bits = 4;
+                            cnv_adpcm_bits = (bch >= '2' && bch <= '5') ? (bch - '0') : 4;
                             break;
                         }
                         if (strnicmp(c, "cnvadpcmtopcm", 13) == 0)
                         {
-                            mch = *(c + 13);
+                            num_ptr = c + 13;
+                            if (*num_ptr == '=' || *num_ptr == ':')
+                                num_ptr++;
+                            mch = *num_ptr;
                             if (mch == '\0' && (i + 1) < argc)
                             {
-                                mch = argv[i + 1][0];
-                                if ((mch == '0' || mch == '1') && argv[i + 1][1] == '\0')
-                                    i++; // consume next argument
+                                nxt_arg = argv[i + 1];
+                                if ((*nxt_arg == '0' || *nxt_arg == '1') && *(nxt_arg + 1) == '\0')
+                                {
+                                    mch = *nxt_arg;
+                                    i++;
+                                }
                             }
-                            if (mch == '1')
-                                cnv_pcm_mode = 1;
-                            else
-                                cnv_pcm_mode = 0;
+                            cnv_pcm_mode = (mch == '1') ? 1 : 0;
                             break;
                         }
 
@@ -8660,8 +8675,8 @@ char moveloop()
     getpackets();
 
 
-    // DISABLED because not implemented yet. The idea is to stream ingame SFX
-    // if (!isplayinganmsnd)       FX_ServiceVocStream();     // must NOT be called in game.c while ANM is played
+    // DISABLED because already done in sounds.c, "pan3dsound" function
+    //if (!isplayinganmsnd)       FX_ServiceVocStream();     // must NOT be called in game.c while ANM is played
 
     if ((totalclock & 31) == 0) MIDISLIC_UpdatePlaylist(); // Update Low-Ram MIDI streaming each 31st tick (1/4th of a second)
 

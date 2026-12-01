@@ -98,10 +98,6 @@ char *FX_ErrorString
       case FX_SoundCardError :
          switch( FX_SoundDevice )
          {
-            case Adlib :
-               ErrorString = "AdLib PCM Initialization Error.";
-               break;
-
             case SoundBlaster :
             case Awe32 :
                ErrorString = BLASTER_ErrorString( BLASTER_Error );
@@ -177,14 +173,6 @@ int FX_SetupCard
 
    switch( SoundCard )
       {
-      case Adlib :
-         // Adlib doesn't need hardware init here because 
-         // we handle OPL2 chip in ADLPCMinitclear()
-         device->MaxVoices     = 8;  // Doom2D used 8, should be enough
-         device->MaxSampleBits = 8;  // AdLib PCM is 8-bit only
-         device->MaxChannels   = 1;  // AdLib is Mono only
-         break;
-
       case SoundBlaster :
       case Awe32 :
          DeviceStatus = BLASTER_Init();
@@ -357,79 +345,76 @@ int FX_SetupSoundBlaster
    Selects which sound device to use.
 ---------------------------------------------------------------------*/
 
-int FX_Init(int SoundCard, int numvoices, int numchannels, int samplebits, unsigned mixrate)
-{
-    int status, devicestatus;
+int FX_Init
+   (
+   int SoundCard,
+   int numvoices,
+   int numchannels,
+   int samplebits,
+   unsigned mixrate
+   )
 
-    if (FX_Installed)
-    {
-        FX_Shutdown();
-    }
+   {
+   int status;
+   int devicestatus;
 
-    if (USER_CheckParameter("ASSVER"))
-    {
-        FX_SetErrorCode(FX_ASSVersion);
-        return(FX_Error);
-    }
+   if ( FX_Installed )
+      {
+      FX_Shutdown();
+      }
 
-    status = LL_LockMemory();
-    if (status != LL_Ok)
-    {
-        FX_SetErrorCode(FX_DPMI_Error);
-        return(FX_Error);
-    }
+   if ( USER_CheckParameter( "ASSVER" ) )
+      {
+      FX_SetErrorCode( FX_ASSVersion );
+      return( FX_Error );
+      }
 
-    FX_MixRate = mixrate;
+   status = LL_LockMemory();
+   if ( status != LL_Ok )
+      {
+      FX_SetErrorCode( FX_DPMI_Error );
+      return( FX_Error );
+      }
 
-    status = FX_Ok;
-    FX_SoundDevice = SoundCard;
-    switch(SoundCard)
-    {
-        case Adlib:
-            // For AdLib PCM we skip hardware initialization
-            // and only prepare the software mixer (MultiVoc)
-            devicestatus = MV_Init(Adlib, FX_MixRate, numvoices, 
-                                           numchannels, samplebits);
-            if (devicestatus != MV_Ok)
+   FX_MixRate = mixrate;
+
+   status = FX_Ok;
+   FX_SoundDevice = SoundCard;
+   switch( SoundCard )
+      {
+      case SoundBlaster :
+      case Awe32 :
+      case ProAudioSpectrum :
+      case SoundMan16 :
+      case SoundScape :
+      case SoundSource :
+      case TandySoundSource :
+      case UltraSound :
+         devicestatus = MV_Init( SoundCard, FX_MixRate, numvoices,
+            numchannels, samplebits );
+         if ( devicestatus != MV_Ok )
             {
-                FX_SetErrorCode(FX_MultiVocError);
-                status = FX_Error;
-            }
-            break;
-
-        case SoundBlaster:
-        case Awe32:
-        case ProAudioSpectrum:
-        case SoundMan16:
-        case SoundScape:
-        case SoundSource:
-        case TandySoundSource:
-        case UltraSound:
-            devicestatus = MV_Init(SoundCard, FX_MixRate, numvoices, 
-                                           numchannels, samplebits);
-            if (devicestatus != MV_Ok)
-            {
-                FX_SetErrorCode(FX_MultiVocError);
-                status = FX_Error;
-            }
-            break;
-
-        default:
-            FX_SetErrorCode(FX_InvalidCard);
+            FX_SetErrorCode( FX_MultiVocError );
             status = FX_Error;
-    }
+            }
+         break;
 
-    if (status != FX_Ok)
-    {
-        LL_UnlockMemory();
-    }
-    else
-    {
-        FX_Installed = TRUE;
-    }
+      default :
+         FX_SetErrorCode( FX_InvalidCard );
+         status = FX_Error;
+      }
 
-    return(status);
-}
+   if ( status != FX_Ok )
+      {
+      LL_UnlockMemory();
+      }
+   else
+      {
+      FX_Installed = TRUE;
+      }
+
+   return( status );
+   }
 
 
 /*---------------------------------------------------------------------
@@ -454,7 +439,6 @@ int FX_Shutdown
    status = FX_Ok;
    switch( FX_SoundDevice )
       {
-      case Adlib :               // Adlib PCM playback
       case SoundBlaster :
       case Awe32 :
       case ProAudioSpectrum :
@@ -501,7 +485,6 @@ int FX_SetCallBack
 
    switch( FX_SoundDevice )
       {
-      case Adlib :               // Adlib PCM
       case SoundBlaster :
       case Awe32 :
       case ProAudioSpectrum :
@@ -538,9 +521,6 @@ void FX_SetVolume
 
    switch( FX_SoundDevice )
       {
-      case Adlib :            // AdLib PCM uses software volume mixing
-         MV_SetVolume( volume );
-         break;
       case SoundBlaster :
       case Awe32 :
          if ( BLASTER_CardHasMixer() )
@@ -599,9 +579,6 @@ int FX_GetVolume
 
    switch( FX_SoundDevice )
       {
-      case Adlib :            // Get software volume level for Adlib PCM
-         volume = MV_GetVolume();
-         break;
       case SoundBlaster :
       case Awe32 :
          if ( BLASTER_CardHasMixer() )
@@ -1149,6 +1126,217 @@ int FX_PlayLoopedRaw
 
 
 /*---------------------------------------------------------------------
+   Function: FX_PlayRaw16
+
+   Begin playback of 16-bit signed PCM sound data with the given sound
+   levels and priority. Length is specified in bytes.
+---------------------------------------------------------------------*/
+
+int FX_PlayRaw16
+   (
+   char *ptr,
+   unsigned long length,
+   unsigned rate,
+   int pitchoffset,
+   int vol,
+   int left,
+   int right,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int handle;
+
+   handle = MV_PlayRaw16( ptr, length, rate, pitchoffset,
+      vol, left, right, priority, callbackval );
+   if ( handle == MV_Error )
+      {
+      FX_SetErrorCode( FX_MultiVocError );
+      handle = FX_Warning;
+      }
+
+   return( handle );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: FX_PlayLoopedRaw16
+
+   Begin playback of 16-bit signed PCM sound data with the given sound
+   levels and priority. Length, loopstart and loopend are in bytes.
+---------------------------------------------------------------------*/
+
+int FX_PlayLoopedRaw16
+   (
+   char *ptr,
+   unsigned long length,
+   long loopstart,
+   long loopend,
+   unsigned rate,
+   int pitchoffset,
+   int vol,
+   int left,
+   int right,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int handle;
+
+   handle = MV_PlayLoopedRaw16( ptr, length, loopstart, loopend, rate,
+      pitchoffset, vol, left, right, priority, callbackval );
+   if ( handle == MV_Error )
+      {
+      FX_SetErrorCode( FX_MultiVocError );
+      handle = FX_Warning;
+      }
+
+   return( handle );
+   }
+
+/*---------------------------------------------------------------------
+   Function: FX_PlayRaw3D
+
+   Begin playback of raw sound data with the given volume and priority,
+   and 3D positioning in space.
+---------------------------------------------------------------------*/
+
+int FX_PlayRaw3D
+   (
+   char *ptr,
+   unsigned long length,
+   unsigned rate,
+   int pitchoffset,
+   int angle,
+   int distance,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int handle;
+
+   handle = MV_PlayRaw3D( ptr, length, rate, pitchoffset,
+      angle, distance, priority, callbackval );
+   if ( handle == MV_Error )
+      {
+      FX_SetErrorCode( FX_MultiVocError );
+      handle = FX_Warning;
+      }
+
+   return( handle );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: FX_PlayRaw3D
+
+   Begin playback of 16-bit 3D-positioned signed PCM sound data
+   with the given sound levels & priority. Length is defined in bytes.
+---------------------------------------------------------------------*/
+
+int FX_PlayRaw163D
+   (
+   char *ptr,
+   unsigned long length,
+   unsigned rate,
+   int pitchoffset,
+   int angle,
+   int distance,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int handle;
+
+   handle = MV_PlayRaw163D( ptr, length, rate, pitchoffset,
+      angle, distance, priority, callbackval );
+   if ( handle == MV_Error )
+      {
+      FX_SetErrorCode( FX_MultiVocError );
+      handle = FX_Warning;
+      }
+
+   return( handle );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: FX_PlayLoopedRaw3D
+
+   Begin playback of looped 8-bit unsigned PCM sound data at specified
+   angle and distance.
+---------------------------------------------------------------------*/
+
+int FX_PlayLoopedRaw3D
+   (
+   char *ptr,
+   unsigned long length,
+   char *loopstart,
+   char *loopend,
+   unsigned rate,
+   int pitchoffset,
+   int angle,
+   int distance,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int handle;
+
+   handle = MV_PlayLoopedRaw3D( ptr, length, loopstart, loopend, rate,
+      pitchoffset, angle, distance, priority, callbackval );
+   if ( handle == MV_Error )
+      {
+      FX_SetErrorCode( FX_MultiVocError );
+      handle = FX_Warning;
+      }
+
+   return( handle );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: FX_PlayLoopedRaw163D
+
+   Begin playback of looped 16-bit signed PCM sound data at specified
+   angle and distance. Length, loopstart and loopend are in bytes.
+---------------------------------------------------------------------*/
+
+int FX_PlayLoopedRaw163D
+   (
+   char *ptr,
+   unsigned long length,
+   long loopstart,
+   long loopend,
+   unsigned rate,
+   int pitchoffset,
+   int angle,
+   int distance,
+   int priority,
+   unsigned long callbackval
+   )
+
+   {
+   int handle;
+
+   handle = MV_PlayLoopedRaw163D( ptr, length, loopstart, loopend, rate,
+      pitchoffset, angle, distance, priority, callbackval );
+   if ( handle == MV_Error )
+      {
+      FX_SetErrorCode( FX_MultiVocError );
+      handle = FX_Warning;
+      }
+
+   return( handle );
+   }
+
+
+/*---------------------------------------------------------------------
    Function: FX_Pan3D
 
    Set the angle and distance from the listener of the voice associated
@@ -1189,6 +1377,32 @@ int FX_SoundActive
 
    {
    return( MV_VoicePlaying( handle ) );
+   }
+
+
+/*---------------------------------------------------------------------
+   Function: FX_GetPosition
+
+   Returns the current byte offset of the playing voice.
+---------------------------------------------------------------------*/
+
+int FX_GetPosition
+   (
+   int handle,
+   unsigned long *position
+   )
+
+   {
+   int status;
+
+   status = MV_GetPosition( handle, position );
+   if ( status == MV_Error )
+      {
+      FX_SetErrorCode( FX_MultiVocError );
+      status = FX_Warning;
+      }
+
+   return( status );
    }
 
 
@@ -1308,7 +1522,6 @@ int FX_StartRecording
 
    switch( FX_SoundDevice )
       {
-      case Adlib :            // Allow the call to pass to MultiVoc
       case SoundBlaster :
       case Awe32 :
       case ProAudioSpectrum :
@@ -1350,7 +1563,6 @@ void FX_StopRecord
    // Stop sound playback
    switch( FX_SoundDevice )
       {
-      case Adlib :            // Ensure we transition back to playback mode
       case SoundBlaster :
       case Awe32 :
       case ProAudioSpectrum :

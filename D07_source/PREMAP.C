@@ -255,8 +255,9 @@ char getsound(unsigned short num)
     l = kfilelength( fp );
     soundsiz[num] = l;
 
-    if( (ud.level_number == 0 && ud.volume_number == 0 && (num == 189 || num == 232 || num == 99 || num == 233 || num == 17 ) ) ||
-        ( l < 12288 ) )
+    if( l <= SNDSTREAMSIZETHRESH &&
+        ( (ud.level_number == 0 && ud.volume_number == 0 && (num == 189 || num == 232 || num == 99 || num == 233 || num == 17 ) ) ||
+          ( l < 12288 ) ) )
     {
         Sound[num].lock = 2;
         allocache((long *)&Sound[num].ptr,l,&Sound[num].lock);

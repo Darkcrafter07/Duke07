@@ -57,6 +57,7 @@ long m_mus_half_size = (MUS_BUF_8MB >> 1);
 unsigned int m_mus_slice_limit = SLICE_LIMIT_8MB;
 char *MusicPtr = NULL;       // RAM amount dependent initial MIDI buffer size
 char m_mus_cache_lock = 255; // 255 = permanent lock in Build cache1d
+extern char s_adpcm_last_err[]; // track last ADPCM error, declared in sndext.c
 
 static void calctotalmemory(void)
 {
@@ -452,10 +453,13 @@ char loadsound(unsigned short num)
 
 int xyzsound(short num, short i, long x, long y, long z)
 {
-    int voice, sndang, ca, pitch;
+    int voice, sndang, ca;
+    int pitch, is3dflag;
     long sndist, cx, cy, cz, j, k;
     short pitche, pitchs, cs;
     unsigned short start;
+
+    //if(num != 358) return 0;
 
     if (num >= NUM_SOUNDS || FXDevice == NumSoundCards ||
        ((soundm[num] & 8) && ud.lockout) ||
@@ -507,17 +511,17 @@ int xyzsound(short num, short i, long x, long y, long z)
 
     pitchs = soundps[num];
     pitche = soundpe[num];
-    cx = klabs(pitche - pitchs);
+    j = klabs(pitche - pitchs);
 
-    if (cx)
+    if (j)
     {
         if (pitchs < pitche)
         {
-            pitch = pitchs + (rand() % cx);
+            pitch = pitchs + (rand() % j);
         }
         else
         {
-            pitch = pitche + (rand() % cx);
+            pitch = pitche + (rand() % j);
         }
     }
     else
@@ -619,15 +623,18 @@ int xyzsound(short num, short i, long x, long y, long z)
     {
         sndist = 0;
     }
-    {
-        sndist = 0;
-    }
 
     if (sndist < ((255 - LOUDESTVOLUME) << 6))
     {
         sndist = ((255 - LOUDESTVOLUME) << 6);
     }
-
+    if (FX_IsStreamableSize(num))
+    {
+        is3dflag = (soundm[num] & 1) ? 0 : 1;
+        return FX_PlaySoundStreamEx(num, i, x, y, z, is3dflag, pitch,
+                                    sndang >> 6, sndist >> 6);
+    }
+    
     if (soundm[num] & 1)
     {
         if (Sound[num].num > 0)
@@ -676,7 +683,7 @@ int xyzsound(short num, short i, long x, long y, long z)
 
 void sound(short num)
 {
-    int voice;
+    int j, voice;
     long start;
     short pitch, pitche, pitchs, cx;
 
@@ -705,7 +712,17 @@ void sound(short num)
     {
         pitch = pitchs;
     }
+    if (FX_IsStreamableSize(num))
+    {
+        if (sector[ps[screenpeek].cursectnum].lotag == 2 && (soundm[num] & 4) == 0)
+        {
+            pitch = -768;
+        }
 
+        FX_PlaySoundStreamEx(num, -1, 0, 0, 0, 0, pitch, 0, 0);
+        return;
+    }
+    
     if (Sound[num].ptr == 0)
     {
         if (loadsound(num) == 0)
@@ -777,6 +794,7 @@ void stopsound(short num)
     if (Sound[num].num > 0)
     {
         FX_StopSound(SoundOwner[num][Sound[num].num - 1].voice);
+        FX_StopStreamSound(num);
         testcallback(num);
     }
 }
@@ -806,6 +824,8 @@ void pan3dsound(void)
 
     numenvsnds = 0;
 
+    // refill snd stream engine buffer with new snd chunk data
+    FX_ServiceVocStream();
     if (ud.camerasprite == -1)
     {
         cx = ps[screenpeek].oposx;
@@ -898,7 +918,17 @@ void pan3dsound(void)
             {
                 sndist = ((255 - LOUDESTVOLUME) << 6);
             }
+            if (FX_IsStreamSoundPlaying(j))
+            {
+                FX_UpdateStream3D(j, sndang >> 6, sndist >> 6);
+                continue;
+            }
 
+            if (Sound[j].ptr == 0 && loadsound(j) == 0)
+            {
+                continue;
+            }
+            
             FX_Pan3D(SoundOwner[j][k].voice, sndang >> 6, sndist >> 6);
         }
     }
@@ -953,9 +983,11 @@ void clearsoundlocks(void)
     long i;
 
     MIDISLIC_UpdatePlaylist();
+    FX_StopVocStream();
 
     for (i = 0; i < NUM_SOUNDS; i++)
     {
+        Sound[i].num = 0; // for xyz blockage "Sound[num].num > 3" not to work
         if (Sound[i].lock >= 200)
         {
             Sound[i].lock = 199;
