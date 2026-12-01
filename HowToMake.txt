@@ -51,6 +51,10 @@ D07LQ2X.exe
 D07LQ2X is compiled for 386 including all C and asm refactored
 code, so that should run.
 ===========================================================================
+v0.36 changes (December 2, 2026):
+1) Fix sound stream:
+- play looped files better;
+===========================================================================
 v0.35 changes (December 1, 2026):
 1) Fix ADPCM to PCM converter:
 - the files are now same length and have no crackling/popping artifacts;

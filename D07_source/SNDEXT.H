@@ -79,6 +79,8 @@ typedef struct
     int           src_bits;                // Source bit depth (8/16 for PCM, 2..5 for ADPCM)
     int           out_bits;                // Output buffer bit depth (16 if NumBits==16 & src>8, else 8)
     int           stream_format;           // FMT_VOC / FMT_WAV_PCM / FMT_WAV_ADPCM
+    int           started_playback;
+    int           fade_in_samples;
 
     // IMA/DVI ADPCM decoder state (preserved across 16 KB half-buffer refills)
     int           adpcm_predictor;         // Current predicted 16-bit signed sample

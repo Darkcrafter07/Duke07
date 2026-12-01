@@ -3675,6 +3675,7 @@ void playanm(char *fn, char t)
         {
             while (totalclock < ototalclock)
             {
+                FX_ServiceVocStream();
                 getpackets();
                 if ((KB_KeyPressed(sc_Enter)) || (KB_KeyPressed(sc_Space)) || (KB_KeyPressed(sc_Escape)))
                 {

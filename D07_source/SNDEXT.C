@@ -397,20 +397,20 @@ static void Snd_Stream_RewindToStart(sound_stream_t *ctx)
 }
 
 //=========================================================================
-// Fill one 16 KB half-buffer from a PCM WAV stream
+// Fill up to max_bytes of a ring half-buffer from a PCM WAV stream
 //=========================================================================
-#define SND_STREAM_TMP_PCM_SZ  2048
+#define SND_STREAM_TMP_PCM_SZ          2048
 #define SND_STREAM_CNV_SND_VOC_HDR_SZ  16
-#define SND_STREAM_IMA_HDR_SZ  4
+#define SND_STREAM_IMA_HDR_SZ          4
 
-static int Snd_Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
+static int Snd_Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf, int max_bytes)
 {
     int out_bytes = 0;
     long i, to_read, got, chunk;
     signed short *s16;
     unsigned char tmp[SND_STREAM_TMP_PCM_SZ];
 
-    if (ctx->remaining_bytes <= 0)
+    if (ctx->remaining_bytes <= 0 || max_bytes <= 0)
     {
         return 0;
     }
@@ -419,7 +419,7 @@ static int Snd_Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
     if ((ctx->src_bits == 8 && ctx->out_bits == 8) ||
         (ctx->src_bits == 16 && ctx->out_bits == 16))
     {
-        to_read = min((long)STREAM_HALF_BYTES, ctx->remaining_bytes);
+        to_read = min((long)max_bytes, ctx->remaining_bytes);
         if (ctx->out_bits == 16)
         {
             to_read &= ~1L;
@@ -428,7 +428,6 @@ static int Snd_Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
         {
             return 0;
         }
-
         got = kread_stream(ctx->file_handle, dst_buf, to_read);
         if (got <= 0)
         {
@@ -441,18 +440,17 @@ static int Snd_Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
 
     // Case B: 16-bit PCM WAV on 8-bit sound card -> downsample 16-bit signed to 8-bit unsigned
     {
-        while (out_bytes < STREAM_HALF_BYTES && ctx->remaining_bytes >= 2)
+        while (out_bytes < max_bytes && ctx->remaining_bytes >= 2)
         {
             chunk = min((long)SND_STREAM_TMP_PCM_SZ, ctx->remaining_bytes) & ~1L;
-            if ((out_bytes + (chunk >> 1)) > STREAM_HALF_BYTES)
+            if ((out_bytes + (chunk >> 1)) > max_bytes)
             {
-                chunk = (long)(STREAM_HALF_BYTES - out_bytes) * 2L;
+                chunk = (long)(max_bytes - out_bytes) * 2L;
             }
             if (chunk <= 0)
             {
                 break;
             }
-
             got = kread_stream(ctx->file_handle, tmp, chunk);
             if (got < 2)
             {
@@ -461,7 +459,6 @@ static int Snd_Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
             }
             got &= ~1L;
             ctx->remaining_bytes -= got;
-
             s16 = (signed short *)tmp;
             for (i = 0; i < (got >> 1); i++)
             {
@@ -473,16 +470,21 @@ static int Snd_Stream_FillHalf_PCM(sound_stream_t *ctx, byte *dst_buf)
 }
 
 //=========================================================================
-// Fill one 16 KB half-buffer from a Creative Voice File (.VOC) stream
+// Fill up to max_bytes of a ring half-buffer from a Creative Voice (.VOC) stream
 //=========================================================================
-static int Snd_Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
+static int Snd_Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf, int max_bytes)
 {
     int cnt, out_bytes = 0;
     long blk_len, to_read, got, cur_off;
     unsigned char bh[SND_STREAM_CNV_SND_VOC_HDR_SZ];
     byte btype;
 
-    while (out_bytes < STREAM_HALF_BYTES)
+    if (max_bytes <= 0)
+    {
+        return 0;
+    }
+
+    while (out_bytes < max_bytes)
     {
         if (ctx->voc_block_rem <= 0)
         {
@@ -527,14 +529,14 @@ static int Snd_Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
             {
                 kread_stream(ctx->file_handle, bh, 3);
                 ctx->remaining_bytes -= 3;
-                ctx->voc_block_rem = (long)(*(bh + 0) | (*(bh + 1) << 8)) + 1L;
+                ctx->voc_block_rem = (long)((unsigned long)*(bh + 0) | ((unsigned long)*(bh + 1) << 8)) + 1L;
                 ctx->voc_silence   = 1;
             }
             else if (btype == 0x06 && blk_len >= 2)
             {
                 kread_stream(ctx->file_handle, bh, 2);
                 ctx->remaining_bytes -= 2;
-                cnt = (int)(*(bh + 0) | (*(bh + 1) << 8));
+                cnt = (int)((unsigned int)*(bh + 0) | ((unsigned int)*(bh + 1) << 8));
                 ctx->voc_loop_count  = (cnt == 0xFFFF || cnt < 0) ? 0 : cnt;
                 ctx->voc_loop_offset = klseek_stream(ctx->file_handle, 0L, SEEK_CUR);
             }
@@ -566,7 +568,7 @@ static int Snd_Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
             continue;
         }
 
-        to_read = min((long)(STREAM_HALF_BYTES - out_bytes), ctx->voc_block_rem);
+        to_read = min((long)(max_bytes - out_bytes), ctx->voc_block_rem);
         if (ctx->voc_silence)
         {
             memset(dst_buf + out_bytes, 128, (size_t)to_read);
@@ -591,9 +593,9 @@ static int Snd_Stream_FillHalf_VOC(sound_stream_t *ctx, byte *dst_buf)
 }
 
 //=========================================================================
-// Fill one 16 KB half-buffer from a 2/3/4/5-bit IMA/DVI ADPCM WAV stream
+// Fill up to max_bytes of a ring half-buffer from a 2/3/4/5-bit IMA ADPCM WAV
 //=========================================================================
-static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
+static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf, int max_bytes)
 {
     int max_samples, out_samples, bits, mask, code;
     int bytes_to_fetch, fetched, byte_idx;
@@ -602,7 +604,12 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
     unsigned char hdr[SND_STREAM_IMA_HDR_SZ];
     unsigned char packed[ADPCM_PACKED_BUFSZ];
 
-    max_samples = (ctx->out_bits == 16) ? (STREAM_HALF_BYTES >> 1) : STREAM_HALF_BYTES;
+    if (max_bytes <= 0)
+    {
+        return 0;
+    }
+
+    max_samples = (ctx->out_bits == 16) ? (max_bytes >> 1) : max_bytes;
     out_samples = 0;
     dst16       = (signed short *)dst_buf;
     bits        = ctx->adpcm_bits;
@@ -616,9 +623,14 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
             code = (int)(ctx->adpcm_bit_buf & mask);
             ctx->adpcm_bit_buf >>= bits;
             ctx->adpcm_bit_cnt -= bits;
-
             smp16 = Decode_ADPCM_DVI_smp(code, bits,
                 &ctx->adpcm_predictor, &ctx->adpcm_step_index);
+
+            if (ctx->fade_in_samples > 0)
+            {
+                smp16 = (short)(((long)smp16 * (32 - ctx->fade_in_samples)) >> 5);
+                ctx->fade_in_samples--;
+            }
 
             if (ctx->out_bits == 16)
             {
@@ -629,7 +641,6 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
                 dst_buf[out_samples++] = (byte)(((int)smp16 + 32768) >> 8);
             }
         }
-
         if (out_samples >= max_samples)
         {
             break;
@@ -648,13 +659,11 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
                 ctx->remaining_bytes = 0;
                 break;
             }
-
             ctx->adpcm_predictor  = (int)(short)((unsigned int)(*(hdr + 0)) |
                                     ((unsigned int)(*(hdr + 1)) << 8));
             ctx->adpcm_step_index = (int)(*(hdr + 2));
             if (ctx->adpcm_step_index < 0)  ctx->adpcm_step_index = 0;
             if (ctx->adpcm_step_index > 88) ctx->adpcm_step_index = 88;
-
             ctx->remaining_bytes          -= 4;
             ctx->adpcm_block_pos           = 0;
             ctx->adpcm_block_payload_size  = ctx->adpcm_block_align - 4;
@@ -662,15 +671,21 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
             ctx->adpcm_bit_cnt             = 0;
 
             // Emit 1st sample stored directly in block header
+            smp16 = (short)ctx->adpcm_predictor;
+            if (ctx->fade_in_samples > 0)
+            {
+                smp16 = (short)(((long)smp16 * (32 - ctx->fade_in_samples)) >> 5);
+                ctx->fade_in_samples--;
+            }
+
             if (ctx->out_bits == 16)
             {
-                dst16[out_samples++] = (signed short)ctx->adpcm_predictor;
+                dst16[out_samples++] = smp16;
             }
             else
             {
-                dst_buf[out_samples++] = (byte)((ctx->adpcm_predictor + 32768) >> 8);
+                dst_buf[out_samples++] = (byte)(((int)smp16 + 32768) >> 8);
             }
-
             continue;
         }
 
@@ -692,7 +707,6 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
         {
             bytes_to_fetch = (int)ctx->remaining_bytes;
         }
-
         if (bytes_to_fetch <= 0)
         {
             break;
@@ -704,7 +718,6 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
             ctx->remaining_bytes = 0;
             break;
         }
-
         ctx->remaining_bytes -= fetched;
         ctx->adpcm_block_pos += fetched;
 
@@ -712,15 +725,19 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
         {
             ctx->adpcm_bit_buf |= ((unsigned int)packed[byte_idx]) << ctx->adpcm_bit_cnt;
             ctx->adpcm_bit_cnt += 8;
-
             while (ctx->adpcm_bit_cnt >= bits && out_samples < max_samples)
             {
                 code = (int)(ctx->adpcm_bit_buf & mask);
                 ctx->adpcm_bit_buf >>= bits;
                 ctx->adpcm_bit_cnt -= bits;
-
                 smp16 = Decode_ADPCM_DVI_smp(code, bits,
                     &ctx->adpcm_predictor, &ctx->adpcm_step_index);
+
+                if (ctx->fade_in_samples > 0)
+                {
+                    smp16 = (short)(((long)smp16 * (32 - ctx->fade_in_samples)) >> 5);
+                    ctx->fade_in_samples--;
+                }
 
                 if (ctx->out_bits == 16)
                 {
@@ -731,7 +748,6 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
                     dst_buf[out_samples++] = (byte)(((int)smp16 + 32768) >> 8);
                 }
             }
-
             if (out_samples >= max_samples)
             {
                 break;
@@ -747,7 +763,7 @@ static int Snd_Stream_FillHalf_ADPCM(sound_stream_t *ctx, byte *dst_buf)
 //=========================================================================
 static int Snd_Stream_RefillRingHalf(sound_stream_t *ctx, int half_idx)
 {
-    int got, total_written = 0;
+    int got, rem_space, total_written = 0;
     byte *dst_buf = ctx->ring_buf + ((long)half_idx * STREAM_HALF_BYTES);
 
     if (ctx->out_bits == 16)
@@ -773,18 +789,19 @@ static int Snd_Stream_RefillRingHalf(sound_stream_t *ctx, int half_idx)
             }
         }
 
+        rem_space = STREAM_HALF_BYTES - total_written;
         got = 0;
         if (ctx->stream_format == FMT_WAV_ADPCM)
         {
-            got = Snd_Stream_FillHalf_ADPCM(ctx, dst_buf + total_written);
+            got = Snd_Stream_FillHalf_ADPCM(ctx, dst_buf + total_written, rem_space);
         }
         else if (ctx->stream_format == FMT_WAV_PCM)
         {
-            got = Snd_Stream_FillHalf_PCM(ctx, dst_buf + total_written);
+            got = Snd_Stream_FillHalf_PCM(ctx, dst_buf + total_written, rem_space);
         }
         else if (ctx->stream_format == FMT_VOC)
         {
-            got = Snd_Stream_FillHalf_VOC(ctx, dst_buf + total_written);
+            got = Snd_Stream_FillHalf_VOC(ctx, dst_buf + total_written, rem_space);
         }
 
         if (got <= 0)
@@ -993,6 +1010,7 @@ int FX_PlaySoundStreamEx(short num, short sprite_idx, long x, long y, long z,
     }
 
     // Pre-fill both halves of the 32 KB ring buffer before starting playback
+    ctx->fade_in_samples = 32;
     bytes0 = Snd_Stream_RefillRingHalf(ctx, 0);
     if (bytes0 <= 0)
     {
@@ -1026,8 +1044,7 @@ int FX_PlaySoundStreamEx(short num, short sprite_idx, long x, long y, long z,
 
 void FX_ServiceVocStream(void)
 {
-    int i, refilled;
-    int crossed, finished_half;
+    int i, refilled, cur_half, finished_half;
     unsigned long cur_pos, delta;
     sound_stream_t *ctx;
 
@@ -1059,43 +1076,37 @@ void FX_ServiceVocStream(void)
 
         if (cur_pos >= (unsigned long)STREAM_RING_BYTES)
         {
-            cur_pos %= (unsigned long)STREAM_RING_BYTES;
+            continue;
         }
 
-        crossed = 0;
-        delta   = 0;
-
-        if (ctx->play_half == 0)
+        // Initialize tracking state on the first valid DMA position sample
+        if (!ctx->started_playback)
         {
-            // Normal forward progression inside half 0 -> half 1
-            if (cur_pos >= ctx->last_byte_pos && (cur_pos - ctx->last_byte_pos) < 8192UL)
+            ctx->started_playback = 1;
+            ctx->last_byte_pos    = cur_pos;
+            ctx->play_half        = (cur_pos >= (unsigned long)STREAM_HALF_BYTES) ? 1 : 0;
+            if (ctx->play_half == 1)
             {
-                delta = cur_pos - ctx->last_byte_pos;
-                ctx->last_byte_pos = cur_pos;
-
-                if (cur_pos >= (unsigned long)STREAM_HALF_BYTES)
+                // Cursor already crossed Half 0 during frame/fade setup: refill Half 0 now
+                refilled = Snd_Stream_RefillRingHalf(ctx, 0);
+                if (!ctx->looped && refilled > 0)
                 {
-                    ctx->play_half = 1;
-                    crossed = 1;
+                    ctx->drain_bytes_left += (long)refilled;
                 }
             }
+            continue;
+        }
+
+        // Compute elapsed DMA bytes across ring wraparound
+        if (cur_pos >= ctx->last_byte_pos)
+        {
+            delta = cur_pos - ctx->last_byte_pos;
         }
         else
         {
-            // Normal forward progression inside half 1 -> wrap to half 0
-            if (cur_pos >= ctx->last_byte_pos && (cur_pos - ctx->last_byte_pos) < 8192UL)
-            {
-                delta = cur_pos - ctx->last_byte_pos;
-                ctx->last_byte_pos = cur_pos;
-            }
-            else if (ctx->last_byte_pos >= 24576UL && cur_pos < 8192UL)
-            {
-                delta = ((unsigned long)STREAM_RING_BYTES - ctx->last_byte_pos) + cur_pos;
-                ctx->last_byte_pos = cur_pos;
-                ctx->play_half = 0;
-                crossed = 1;
-            }
+            delta = ((unsigned long)STREAM_RING_BYTES - ctx->last_byte_pos) + cur_pos;
         }
+        ctx->last_byte_pos = cur_pos;
 
         if (!ctx->looped && delta > 0)
         {
@@ -1107,9 +1118,12 @@ void FX_ServiceVocStream(void)
             }
         }
 
-        if (crossed)
+        // Detect half-buffer transition
+        cur_half = (cur_pos >= (unsigned long)STREAM_HALF_BYTES) ? 1 : 0;
+        if (cur_half != ctx->play_half)
         {
-            finished_half = ctx->play_half ^ 1;
+            finished_half  = ctx->play_half;
+            ctx->play_half = cur_half;
             refilled = Snd_Stream_RefillRingHalf(ctx, finished_half);
             if (!ctx->looped && refilled > 0)
             {

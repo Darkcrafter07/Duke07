@@ -9766,7 +9766,11 @@ void dobonus(char bonusonly)
 
     nextpage();
     KB_FlushKeyboardQueue();
-    for(t=0;t<64;t++) palto(0,0,0,63-t);
+    for(t=0;t<64;t++)
+    {
+        palto(0,0,0,63-t);
+        FX_ServiceVocStream();
+    }
     bonuscnt = 0;
     totalclock = 0; tinc = 0;
 
@@ -9941,6 +9945,10 @@ void dobonus(char bonusonly)
             }
         }
         else break;
+
+        // Refill snd stream engine buffer with new snd chunk data
+        FX_ServiceVocStream();
+
         nextpage();
     }
 
