@@ -1,3 +1,4 @@
+// CACHE1D.C
 // "Build Engine & Tools" Copyright (c) 1993-1997 Ken Silverman
 // Ken Silverman's official web site: "http://www.advsys.net/ken"
 // See the included license file "BUILDLIC.TXT" for license info.
@@ -38,7 +39,7 @@
 #define MAXGROUPFILES 4     //Warning: Fix groupfil if this is changed
 #define MAXOPENFILES 64     //Warning: Fix filehan if this is changed
 #define MAXCACHEOBJECTS 9216
-#define MAX_STREAM_HANDLES 32
+#define MAX_STREAM_HANDLES 8
 
 static long cachesize = 0;
 long cachecount = 0;
@@ -460,23 +461,10 @@ kclose(long handle)
 //******************************************************************************
 
 // Non-full RAM open file from group archive or disk in their own OS file handles
-static int  g_stream_fd[MAX_STREAM_HANDLES]   =
-{
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
-};
-static long g_stream_base[MAX_STREAM_HANDLES] =
-{    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
-     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
-};
-static long g_stream_size[MAX_STREAM_HANDLES] =
-{    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
-     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
-};
-static long g_stream_pos[MAX_STREAM_HANDLES]  =
-{    0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
-     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
-};
+static int  g_stream_fd[MAX_STREAM_HANDLES]   = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static long g_stream_base[MAX_STREAM_HANDLES] = {  0,  0,  0,  0,  0,  0,  0,  0 };
+static long g_stream_size[MAX_STREAM_HANDLES] = {  0,  0,  0,  0,  0,  0,  0,  0 };
+static long g_stream_pos[MAX_STREAM_HANDLES]  = {  0,  0,  0,  0,  0,  0,  0,  0 };
 
 kopen4group_stream(char *filename)
 {
