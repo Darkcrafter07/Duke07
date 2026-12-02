@@ -82,8 +82,8 @@ Prepared for public release: 03/21/2003 - Charlie Wiederhold, 3D Realms
 //    - sound() and xyzsound() check FX_IsStreamableSize(num): files above
 //      SNDSTREAMSIZETHRESH route to FX_PlaySoundStreamEx(); smaller files
 //      cache in cache1d and play natively through Multivoc.
-//    - Stream contexts live in static BSS memory outside cache1d: NEVER pass
-//      sound_stream_ctx to suckcache().
+//    - Stream contexts live in static BSS memory outside cache1d.
+//      Still need to clear played snd stream files from memory (suckcache(ctx))
 //
 //******************************************************************************
 // TWO-WAY BATCH SOUND CONVERTER ARCHITECTURE (CNV_SND_* / VOC2WAV ENGINE)
@@ -1174,6 +1174,7 @@ void FX_StopStreamSound(short num)
         if (ctx->active && ctx->sound_num == num)
         {
             Snd_Stream_CloseSlot(ctx);
+            suckcache(ctx);
         }
     }
 }
@@ -1194,6 +1195,7 @@ void FX_StopVocStream(void)
         if (ctx->active)
         {
             Snd_Stream_CloseSlot(ctx);
+            suckcache(ctx);
         }
     }
 }
