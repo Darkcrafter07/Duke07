@@ -100,7 +100,7 @@ long tilefileoffs[MAXTILES];
 long artsize = 0, cachesize = 0;
 
 static short radarang[1280], radarang2[MAXXDIM];
-static unsigned short sqrtable[4096], shlookup[4096+256];
+unsigned short sqrtable[4096], shlookup[4096+256];
 char pow2char[8] = {1,2,4,8,16,32,64,128};
 long pow2long[32] =
 {
@@ -251,8 +251,9 @@ static long numtilefiles, artfil = -1, artfilnum, artfilplc;
 static char inpreparemirror = 0;
 static long mirrorsx1, mirrorsy1, mirrorsx2, mirrorsy2;
 
+char alwaysdraw3dmdlpixelized = 0; // do NOT cause we got a faster 486+ system
 // Low-RAM texture downscale shift per tile (0 = full res, 1 = 1/2 res, 2 = 1/4 res)
-static unsigned char tile_shift[MAXTILES];
+unsigned char tile_shift[MAXTILES];
 // Low-RAM downscaled texture dump to reduce micro-stutters on weak systems if disk is available
 static char ard_active[256]; // 1 if TILESxxx.ARD is valid for this ART file index
 
@@ -334,6 +335,10 @@ extern long setupslopevlin(long,long,long);
 #pragma aux setupslopevlin parm [eax][ebx][ecx] modify [edx];
 extern long slopevlin(long,long,long,long,long,long);
 #pragma aux slopevlin parm [eax][ebx][ecx][edx][esi][edi];
+extern long setupslopevlin2(long,long,long);
+#pragma aux setupslopevlin2 parm [eax][ebx][ecx] modify [edx];
+extern long slopevlin2(long,long,long,long,long,long);
+#pragma aux slopevlin2 parm [eax][ebx][ecx][edx][esi][edi];
 extern long settransnormal();
 #pragma aux settransnormal parm;
 extern long settransreverse();
@@ -342,11 +347,6 @@ extern long setupdrawslab(long,long);
 #pragma aux setupdrawslab parm [eax][ebx];
 extern long drawslab(long,long,long,long,long,long);
 #pragma aux drawslab parm [eax][ebx][ecx][edx][esi][edi];
-
-extern long setupslopevlin2(long,long,long);
-#pragma aux setupslopevlin2 parm [eax][ebx][ecx] modify [edx];
-extern long slopevlin2(long,long,long,long,long,long);
-#pragma aux slopevlin2 parm [eax][ebx][ecx][edx][esi][edi];
 
 long xdimuniversal;
 extern char use_fpu, dist_slow;
@@ -2189,6 +2189,7 @@ wallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 	if ((dwal[x1] < 0) && (dwal[x2] < 0)) return;
 
 	if (waloff[globalpicnum] == 0) loadtile(globalpicnum);
+	if (waloff[globalpicnum] == 0) return;
 
 	// ---=== lowram - START
 	sh = tile_shift[globalpicnum];
@@ -2196,14 +2197,15 @@ wallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 	{
 		tsizx >>= sh;
 		tsizy >>= sh;
+		if ((tsizx <= 0) || (tsizy <= 0)) return;
 		globalshiftval += sh;
 	}
 	// ---=== lowram - FINISH
 
-	xnice = (pow2long[picsiz[globalpicnum]&15] == tsizx);
+	xnice = (pow2long[(picsiz[globalpicnum] & 15) - sh] == tsizx);
 	if (xnice) tsizx--;
-	ynice = (pow2long[picsiz[globalpicnum]>>4] == tsizy);
-	if (ynice) tsizy = (picsiz[globalpicnum]>>4);
+	ynice = (pow2long[(picsiz[globalpicnum] >> 4) - sh] == tsizy);
+	if (ynice) tsizy = ((picsiz[globalpicnum] >> 4) - sh);
 
 	fpalookup = FP_OFF(palookup[globalpal]);
 
@@ -2220,10 +2222,14 @@ wallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 
 		palookupoffse[0] = fpalookup+(getpalookup((long)mulscale16(swal[x],globvis),globalshade)<<8);
 
-			//bufplce[0] = lwal[x] + globalxpanning; // old
-                bufplce[0] = (lwal[x] + globalxpanning) >> sh; // considers lowram
-		if (bufplce[0] >= tsizx) { if (xnice == 0) bufplce[0] %= tsizx; else bufplce[0] &= tsizx; }
-		if (ynice == 0) bufplce[0] *= tsizy; else bufplce[0] <<= tsizy;
+		i = (lwal[x] + globalxpanning) >> sh; // considers lowram
+		if ((unsigned long)i >= (unsigned long)tsizx)
+		{
+			if (xnice == 0) { i %= tsizx; if (i < 0) i += tsizx; }
+			else i &= tsizx;
+		}
+		if (ynice == 0) i *= tsizy; else i <<= tsizy;
+		bufplce[0] = i;
 
 		vince[0] = swal[x]*globalyscale;
 		vplce[0] = globalzd + vince[0]*(y1ve[0]-globalhoriz+1);
@@ -2239,9 +2245,12 @@ wallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 			y2ve[z] = min(dwal[x+z],dmost[x+z])-1;
 			if (y2ve[z] < y1ve[z]) { bad += pow2char[z]; continue; }
 
-				//i = lwal[x+z] + globalxpanning; // old
 			i = (lwal[x+z] + globalxpanning) >> sh; // considers lowram
-			if (i >= tsizx) { if (xnice == 0) i %= tsizx; else i &= tsizx; }
+			if ((unsigned long)i >= (unsigned long)tsizx)
+			{
+				if (xnice == 0) { i %= tsizx; if (i < 0) i += tsizx; }
+				else i &= tsizx;
+			}
 			if (ynice == 0) i *= tsizy; else i <<= tsizy;
 			bufplce[z] = waloff[globalpicnum]+i;
 
@@ -2297,10 +2306,14 @@ wallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 
 		palookupoffse[0] = fpalookup+(getpalookup((long)mulscale16(swal[x],globvis),globalshade)<<8);
 
-			//bufplce[0] = lwal[x] + globalxpanning; // old
-                bufplce[0] = (lwal[x] + globalxpanning) >> sh; // considers lowram
-		if (bufplce[0] >= tsizx) { if (xnice == 0) bufplce[0] %= tsizx; else bufplce[0] &= tsizx; }
-		if (ynice == 0) bufplce[0] *= tsizy; else bufplce[0] <<= tsizy;
+		i = (lwal[x] + globalxpanning) >> sh; // considers lowram
+		if ((unsigned long)i >= (unsigned long)tsizx)
+		{
+			if (xnice == 0) { i %= tsizx; if (i < 0) i += tsizx; }
+			else i &= tsizx;
+		}
+		if (ynice == 0) i *= tsizy; else i <<= tsizy;
+		bufplce[0] = i;
 
 		vince[0] = swal[x]*globalyscale;
 		vplce[0] = globalzd + vince[0]*(y1ve[0]-globalhoriz+1);
@@ -2325,6 +2338,7 @@ maskwallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 	if ((dwal[x1] < 0) && (dwal[x2] < 0)) return;
 
 	if (waloff[globalpicnum] == 0) loadtile(globalpicnum);
+	if (waloff[globalpicnum] == 0) return;
 
 	// ---=== lowram - START
 	sh = tile_shift[globalpicnum];
@@ -2332,16 +2346,17 @@ maskwallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 	{
 		tsizx >>= sh;
 		tsizy >>= sh;
+		if ((tsizx <= 0) || (tsizy <= 0)) return;
 		globalshiftval += sh;
 	}
 	// ---=== lowram - FINISH
 
 	startx = x1;
 
-	xnice = (pow2long[picsiz[globalpicnum]&15] == tsizx);
-	if (xnice) tsizx = (tsizx-1);
-	ynice = (pow2long[picsiz[globalpicnum]>>4] == tsizy);
-	if (ynice) tsizy = (picsiz[globalpicnum]>>4);
+	xnice = (pow2long[(picsiz[globalpicnum] & 15) - sh] == tsizx);
+	if (xnice) tsizx = (tsizx - 1);
+	ynice = (pow2long[(picsiz[globalpicnum] >> 4) - sh] == tsizy);
+	if (ynice) tsizy = ((picsiz[globalpicnum] >> 4) - sh);
 
 	fpalookup = FP_OFF(palookup[globalpal]);
 
@@ -2360,10 +2375,14 @@ maskwallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 
 		palookupoffse[0] = fpalookup+(getpalookup((long)mulscale16(swal[x],globvis),globalshade)<<8);
 
-			//bufplce[0] = lwal[x] + globalxpanning; // old
-                bufplce[0] = (lwal[x] + globalxpanning) >> sh; // considers lowram
-		if (bufplce[0] >= tsizx) { if (xnice == 0) bufplce[0] %= tsizx; else bufplce[0] &= tsizx; }
-		if (ynice == 0) bufplce[0] *= tsizy; else bufplce[0] <<= tsizy;
+		i = (lwal[x] + globalxpanning) >> sh; // considers lowram
+		if ((unsigned long)i >= (unsigned long)tsizx)
+		{
+			if (xnice == 0) { i %= tsizx; if (i < 0) i += tsizx; }
+			else i &= tsizx;
+		}
+		if (ynice == 0) i *= tsizy; else i <<= tsizy;
+		bufplce[0] = i;
 
 		vince[0] = swal[x]*globalyscale;
 		vplce[0] = globalzd + vince[0]*(y1ve[0]-globalhoriz+1);
@@ -2379,9 +2398,12 @@ maskwallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 			y2ve[z] = min(dwal[dax],startdmost[dax+windowx1]-windowy1)-1;
 			if (y2ve[z] < y1ve[z]) { bad += pow2char[z]; continue; }
 
-				//i = lwal[dax] + globalxpanning; // old
 			i = (lwal[dax] + globalxpanning) >> sh; // considers lowram
-			if (i >= tsizx) { if (xnice == 0) i %= tsizx; else i &= tsizx; }
+			if ((unsigned long)i >= (unsigned long)tsizx)
+			{
+				if (xnice == 0) { i %= tsizx; if (i < 0) i += tsizx; }
+				else i &= tsizx;
+			}
 			if (ynice == 0) i *= tsizy; else i <<= tsizy;
 			bufplce[z] = waloff[globalpicnum]+i;
 
@@ -2437,11 +2459,14 @@ maskwallscan(long x1, long x2, short *uwal, short *dwal, long *swal, long *lwal)
 
 		palookupoffse[0] = fpalookup+(getpalookup((long)mulscale16(swal[x],globvis),globalshade)<<8);
 
-			//bufplce[0] = lwal[x] + globalxpanning; // old
-                bufplce[0] = (lwal[x] + globalxpanning) >> sh; // considers lowram
-
-		if (bufplce[0] >= tsizx) { if (xnice == 0) bufplce[0] %= tsizx; else bufplce[0] &= tsizx; }
-		if (ynice == 0) bufplce[0] *= tsizy; else bufplce[0] <<= tsizy;
+		i = (lwal[x] + globalxpanning) >> sh; // considers lowram
+		if ((unsigned long)i >= (unsigned long)tsizx)
+		{
+			if (xnice == 0) { i %= tsizx; if (i < 0) i += tsizx; }
+			else i &= tsizx;
+		}
+		if (ynice == 0) i *= tsizy; else i <<= tsizy;
+		bufplce[0] = i;
 
 		vince[0] = swal[x]*globalyscale;
 		vplce[0] = globalzd + vince[0]*(y1ve[0]-globalhoriz+1);
@@ -4104,6 +4129,7 @@ drawmasks()
 	while (maskwallcnt > 0) drawmaskwall(--maskwallcnt);
 }
 
+
 drawmaskwall(short damaskwallcnt)
 {
 	long i, j, k, x, z, sectnum, z1, z2, lx, rx;
@@ -4196,6 +4222,281 @@ drawmaskwall(short damaskwallcnt)
 	}
 }
 
+// static short
+getspriteslope(spritetype *spr)
+{
+	if ((spr->cstat & 48) == 48)
+		return (short)(((unsigned short)(unsigned char)spr->xoffset) |
+		               (((unsigned short)(unsigned char)spr->yoffset) << 8));
+	return 0;
+}
+
+// static long
+getfloorspritezofslope(spritetype *spr, long dax, long day)
+{
+	short slope;
+	long j, cosang, sinang;
+
+	slope = getspriteslope(spr);
+
+	if (slope == 0) return spr->z;
+
+	cosang = sintable[(spr->ang + 512) & 2047];
+	sinang = sintable[spr->ang & 2047];
+
+	j = dmulscale14(dax - spr->x, -cosang, day - spr->y, -sinang);
+
+	return spr->z + mulscale8(slope, j);
+}
+
+// static void
+getfloorspritepoints(spritetype *spr, long dax, long day,
+                                 long *x0, long *x1, long *x2, long *x3,
+                                 long *y0, long *y1, long *y2, long *y3,
+                                 long *z0, long *z1, long *z2, long *z3)
+{
+	long xoff, yoff, cosang, sinang;
+	long xspan, yspan, xrepeat, yrepeat;
+	long ox, oy, l, kx, ky, ratio, j;
+	short tilenum, slope;
+
+	tilenum = spr->picnum;
+	slope   = getspriteslope(spr);
+	if (slope == 0)
+	{
+		xoff = (long)((signed char)((picanm[tilenum] >> 8) & 255)) + (long)spr->xoffset;
+		yoff = (long)((signed char)((picanm[tilenum] >> 16) & 255)) + (long)spr->yoffset;
+	}
+	else
+	{
+		xoff = (long)((signed char)((picanm[tilenum] >> 8) & 255));
+		yoff = (long)((signed char)((picanm[tilenum] >> 16) & 255));
+	}
+	if (spr->cstat & 4) xoff = -xoff;
+	if (spr->cstat & 8) yoff = -yoff;
+
+	cosang  = sintable[(spr->ang + 512) & 2047];
+	sinang  = sintable[spr->ang & 2047];
+	xspan   = tilesizx[tilenum];
+	yspan   = tilesizy[tilenum];
+	xrepeat = spr->xrepeat;
+	yrepeat = spr->yrepeat;
+
+	ratio = nsqrtasm((long)slope * (long)slope + 16777216L);
+
+	ox = ((xspan >> 1) + xoff) * xrepeat;
+	oy = divscale12(((yspan >> 1) + yoff) * yrepeat, ratio);
+
+	*x0 = dax + dmulscale16(sinang, ox, cosang, oy);
+	*y0 = day + dmulscale16(sinang, oy, -cosang, ox);
+
+	l   = xspan * xrepeat;
+	*x1 = *x0 - mulscale16(sinang, l);
+	*y1 = *y0 + mulscale16(cosang, l);
+
+	l   = divscale12(yspan * yrepeat, ratio);
+	kx  = -mulscale16(cosang, l);
+	ky  = -mulscale16(sinang, l);
+	*x2 = *x1 + kx; *y2 = *y1 + ky;
+	*x3 = *x0 + kx; *y3 = *y0 + ky;
+
+	if (slope == 0)
+	{
+		*z0 = *z1 = *z2 = *z3 = spr->z;
+	}
+	else
+	{
+		j = dmulscale14(*x0 - dax, -cosang, *y0 - day, -sinang);
+		*z0 = spr->z + mulscale8(slope, j);
+		*z1 = *z0;
+		j = dmulscale14(*x2 - dax, -cosang, *y2 - day, -sinang);
+		*z2 = spr->z + mulscale8(slope, j);
+		*z3 = *z2;
+	}
+}
+
+
+// Integer perspective-corrected 2-triangle renderer for EDuke32 sloped floor sprites (No-FPU)
+// static void
+drawslopedfloorsprite(spritetype *tspr, long sectnum, short tilenum, long yp)
+{
+	sectortype *sec;
+	long nverts, cverts, tri_i;
+	long wx[4], wy[4], wz[4], tu[4], tv[4];
+	long poly_cx[8], poly_cy[8], poly_cz[8], poly_u[8], poly_v[8];
+	long clip_cx[8], clip_cy[8], clip_cz[8], clip_u[8], clip_v[8];
+	long sx[8], sy[8], sz[8];
+	long dx, dy, t, perspz;
+	long xspan, yspan, lx, rx, i, j, k, x, dalx2, darx2, xp1, yp1, xp2, yp2;
+	long shadeidx, transmode;
+	unsigned char sh, *bufplc, *palookupoffs, *palbase;
+
+	sec = &sector[sectnum];
+	if ((tspr->cstat & 64) != 0)
+	{
+		if ((globalposz > getfloorspritezofslope(tspr, globalposx, globalposy)) == ((tspr->cstat & 8) == 0))
+			return;
+	}
+
+	getfloorspritepoints(tspr, tspr->x, tspr->y,
+	                     &wx[0], &wx[1], &wx[2], &wx[3],
+	                     &wy[0], &wy[1], &wy[2], &wy[3],
+	                     &wz[0], &wz[1], &wz[2], &wz[3]);
+
+	if ((unsigned)tilenum >= (unsigned)MAXTILES) tilenum = 0;
+	if (waloff[tilenum] == 0) loadtile(tilenum);
+	setgotpic(tilenum);
+	bufplc = (unsigned char *)waloff[tilenum];
+	if (!bufplc) return;
+
+	sh = tile_shift[tilenum];
+	xspan = tilesizx[tilenum] >> sh;
+	yspan = tilesizy[tilenum] >> sh;
+	if ((xspan <= 0) || (yspan <= 0)) return;
+
+	// Texture coordinates (24.8 fixed point for mdltrivlin2persp / mdltrivlin2)
+	tu[0] = 0L;                 tv[0] = 0L;
+	tu[1] = (xspan - 1L) << 8;  tv[1] = 0L;
+	tu[2] = (xspan - 1L) << 8;  tv[2] = (yspan - 1L) << 8;
+	tu[3] = 0L;                 tv[3] = (yspan - 1L) << 8;
+
+	if (tspr->cstat & 4) // X-flip
+	{
+		t = tu[0]; tu[0] = tu[1]; tu[1] = t;
+		t = tu[3]; tu[3] = tu[2]; tu[2] = t;
+	}
+	if (tspr->cstat & 8) // Y-flip
+	{
+		t = tv[0]; tv[0] = tv[3]; tv[3] = t;
+		t = tv[1]; tv[1] = tv[2]; tv[2] = t;
+	}
+
+	// Native ENGINE.C camera-space transform (matching cstat & 32 floor sprites)
+	for (i = 0; i < 4; i++)
+	{
+		dx = wx[i] - globalposx;
+		dy = wy[i] - globalposy;
+		poly_cz[i] = dmulscale10(cosglobalang, dx,  singlobalang, dy);
+		poly_cx[i] = dmulscale10(cosglobalang, dy, -singlobalang, dx);
+		poly_cy[i] = wz[i] - globalposz;
+		poly_u[i]  = tu[i];
+		poly_v[i]  = tv[i];
+	}
+
+	// 3D near-plane clip at cz = 256 (matching dmulscale10 scale)
+	nverts = 4;
+	cverts = 0;
+	for (i = 0; i < nverts; i++)
+	{
+		j = (i + 1) % nverts;
+		if (poly_cz[i] >= 256L)
+		{
+			clip_cx[cverts] = poly_cx[i];
+			clip_cy[cverts] = poly_cy[i];
+			clip_cz[cverts] = poly_cz[i];
+			clip_u[cverts]  = poly_u[i];
+			clip_v[cverts]  = poly_v[i];
+			cverts++;
+		}
+		if (((poly_cz[i] >= 256L) && (poly_cz[j] < 256L)) ||
+		    ((poly_cz[i] < 256L)  && (poly_cz[j] >= 256L)))
+		{
+			t = divscale16(256L - poly_cz[i], poly_cz[j] - poly_cz[i]);
+			clip_cx[cverts] = poly_cx[i] + mulscale16(poly_cx[j] - poly_cx[i], t);
+			clip_cy[cverts] = poly_cy[i] + mulscale16(poly_cy[j] - poly_cy[i], t);
+			clip_cz[cverts] = 256L;
+			clip_u[cverts]  = poly_u[i]  + mulscale16(poly_u[j]  - poly_u[i],  t);
+			clip_v[cverts]  = poly_v[i]  + mulscale16(poly_v[j]  - poly_v[i],  t);
+			cverts++;
+		}
+	}
+	if (cverts < 3) return;
+
+	// Project clipped polygon onto screen (exact Ken Silverman floor scale: perspz << 9)
+	lx = xdimen; rx = -1;
+	for (i = 0; i < cverts; i++)
+	{
+		sz[i] = clip_cz[i] >> 4;
+		if (sz[i] < 16) sz[i] = 16;
+		perspz = mulscale16(clip_cz[i], viewingrange);
+		if (perspz < 1) perspz = 1;
+		sx[i] = halfxdimen  + scale(clip_cx[i], halfxdimen, perspz);
+		sy[i] = globalhoriz + scale(clip_cy[i], xdimenscale, perspz << 9);
+		if (sx[i] < lx) lx = sx[i];
+		if (sx[i] > rx) rx = sx[i];
+	}
+	if (lx < 0) lx = 0;
+	if (rx >= xdimen) rx = xdimen - 1;
+	if (lx > rx) return;
+
+	// Build per-column vertical clip arrays (startumost/startdmost + smostwall)
+	for (x = lx; x <= rx; x++)
+	{
+		lwall[x] = (long)startumost[x + windowx1] - windowy1;
+		swall[x] = (long)startdmost[x + windowx1] - windowy1;
+	}
+	for (i = smostwallcnt - 1; i >= 0; i--)
+	{
+		j = smostwall[i];
+		if ((xb1[j] > rx) || (xb2[j] < lx)) continue;
+		if ((yp <= yb1[j]) && (yp <= yb2[j])) continue;
+		x = thewall[j]; xp1 = wall[x].x; yp1 = wall[x].y;
+		x = wall[x].point2; xp2 = wall[x].x; yp2 = wall[x].y;
+		x = (xp2 - xp1) * (tspr->y - yp1) - (tspr->x - xp1) * (yp2 - yp1);
+		if ((yp > yb1[j]) && (yp > yb2[j])) x = -1;
+		if ((x >= 0) && ((x != 0) || (wall[thewall[j]].nextsector != tspr->sectnum))) continue;
+		dalx2 = max(xb1[j], lx); darx2 = min(xb2[j], rx);
+		switch (smostwalltype[i])
+		{
+			case 0:
+				if (dalx2 <= darx2)
+				{
+					if ((dalx2 == lx) && (darx2 == rx)) return;
+					clearbufbyte((long)&swall[dalx2], (darx2 - dalx2 + 1) * sizeof(swall[0]), 0L);
+				}
+				break;
+			case 1:
+				k = smoststart[i] - xb1[j];
+				for (x = dalx2; x <= darx2; x++)
+					if (smost[k + x] > lwall[x]) lwall[x] = smost[k + x];
+				break;
+			case 2:
+				k = smoststart[i] - xb1[j];
+				for (x = dalx2; x <= darx2; x++)
+					if (smost[k + x] < swall[x]) swall[x] = smost[k + x];
+				break;
+		}
+	}
+
+	// Mapster32 / Build mouse picking support (searchit)
+	if ((searchit >= 1) && (searchx >= lx) && (searchx <= rx))
+	{
+		if ((searchy >= lwall[searchx]) && (searchy <= swall[searchx]))
+		{
+			searchsector = sectnum;
+			searchwall   = tspr->owner;
+			searchstat   = 3;
+			searchit     = 1;
+		}
+	}
+
+	// Render fan of perspective-corrected triangles using existing MDL3D rasterizer
+	globvis = mulscale16(globalhisibility, viewingrange);
+	if (sec->visibility != 0) globvis = mulscale4(globvis, (long)((unsigned char)(sec->visibility + 16)));
+	shadeidx = getpalookup((long)mulscale15(yp >> 4, globvis), (long)tspr->shade);
+	palbase = (unsigned char *)(palookup[tspr->pal] ? palookup[tspr->pal] : palookup[0]);
+	palookupoffs = palbase + (shadeidx << 8);
+	transmode = (tspr->cstat & 2) ? ((tspr->cstat & 512) ? 2 : 1) : 0;
+
+	for (tri_i = 1; tri_i < cverts - 1; tri_i++)
+	{
+		drawslopedquadtri(sx[0], sy[0], sz[0], clip_u[0], clip_v[0],
+		                  sx[tri_i], sy[tri_i], sz[tri_i], clip_u[tri_i], clip_v[tri_i],
+		                  sx[tri_i + 1], sy[tri_i + 1], sz[tri_i + 1], clip_u[tri_i + 1], clip_v[tri_i + 1],
+		                  bufplc, xspan, yspan, palookupoffs, transmode, lwall, swall);
+	}
+}
+
 drawsprite (long snum)
 {
 	spritetype *tspr;
@@ -4209,7 +4510,7 @@ drawsprite (long snum)
 	long npoints, npoints2, zz, t, zsgn, zzsgn, *longptr;
 	short tilenum, spritenum;
 	signed short shade;
-	char swapped, daclip;
+	char swapped, daclip, isvoxel;
 	unsigned char sh;
 
 	// portal variables start
@@ -4226,13 +4527,99 @@ drawsprite (long snum)
 	spritenum = tspr->owner;
 	cstat = tspr->cstat;
 
-	if ((cstat&48) != 48)
+	//if ((cstat&48) != 48)
+	//{
+	//	if (picanm[tilenum]&192) tilenum += animateoffs(tilenum,spritenum+32768);
+	//	if ((tilesizx[tilenum] <= 0) || (tilesizy[tilenum] <= 0) || (spritenum < 0))
+	//		return;
+	//}
+
+	// To implement eduke32 sloped floor aligned sprites
+	isvoxel = ((cstat & 48) == 48) && (voxoff[tilenum][0] != 0);
+	if (!isvoxel)
 	{
-		if (picanm[tilenum]&192) tilenum += animateoffs(tilenum,spritenum+32768);
+		if (picanm[tilenum] & 192) tilenum += animateoffs(tilenum, spritenum + 32768);
 		if ((tilesizx[tilenum] <= 0) || (tilesizy[tilenum] <= 0) || (spritenum < 0))
 			return;
 	}
+
 	if ((tspr->xrepeat <= 0) || (tspr->yrepeat <= 0)) return;
+
+	// ---====================== Draw 3D models - START ======================================
+	if (hasmodel3d(tilenum))
+	{
+		x1 = getmodel3dradius(tspr) << 4; // Convert world XY radius into Build 28.4 depth units
+
+		// Near-field guard: if camera is inside or close to the model's bounding sphere,
+		// span the full screen width so edges never clip when turning the camera
+		if ((x1 <= 0) || (yp <= (x1 << 1) + (8 << 8)))
+		{
+			lx = 0;
+			rx = xdimen - 1;
+		}
+		else
+		{
+			// Exact screen-space half-width using nearest edge depth (yp - x1)
+			x2 = scale(x1, xdimenscale, yp - x1) + 8;
+			lx = (xb >> 8) - x2;
+			rx = (xb >> 8) + x2;
+			if (lx < 0) lx = 0;
+			if (rx >= xdimen) rx = xdimen - 1;
+			if (lx > rx) return;
+		}
+
+		for (x = lx; x <= rx; x++)
+		{
+			lwall[x] = (long)startumost[x + windowx1] - windowy1;
+			swall[x] = (long)startdmost[x + windowx1] - windowy1;
+		}
+
+		// Compare walls against far edge of model (yp + x1) so corners never prematurely clip
+		x2 = yp + x1;
+		for (i = smostwallcnt - 1; i >= 0; i--)
+		{
+			j = smostwall[i];
+			if ((xb1[j] > rx) || (xb2[j] < lx)) continue;
+			if ((x2 <= yb1[j]) && (x2 <= yb2[j])) continue;
+			if (spritewallfront(tspr, (long)thewall[j]) && ((x2 <= yb1[j]) || (x2 <= yb2[j]))) continue;
+			dalx2 = max(xb1[j], lx); darx2 = min(xb2[j], rx);
+			switch (smostwalltype[i])
+			{
+				case 0:
+					if (dalx2 <= darx2)
+					{
+						if ((dalx2 == lx) && (darx2 == rx)) return;
+						clearbufbyte((long)&swall[dalx2], (darx2 - dalx2 + 1) * sizeof(swall[0]), 0L);
+					}
+					break;
+				case 1:
+					k = smoststart[i] - xb1[j];
+					for (x = dalx2; x <= darx2; x++)
+						if (smost[k + x] > lwall[x]) lwall[x] = smost[k + x];
+					break;
+				case 2:
+					k = smoststart[i] - xb1[j];
+					for (x = dalx2; x <= darx2; x++)
+						if (smost[k + x] < swall[x]) swall[x] = smost[k + x];
+					break;
+			}
+		}
+
+		// Early occlusion exit: skip 3D model if walls closed the vertical gap across [lx..rx]
+		if (lwall[rx] >= swall[rx])
+		{
+			for (x = lx; x < rx; x++)
+				if (lwall[x] < swall[x]) break;
+			if (x == rx) return;
+		}
+
+		if (drawmodelsprite(tspr, lwall, swall))
+		{
+			if (automapping == 1) show2dsprite[spritenum >> 3] |= pow2char[spritenum & 7];
+			return;
+		}
+	}
+	// ---====================== Draw 3D models - FINISH ======================================
 
 	sectnum = tspr->sectnum; sec = &sector[sectnum];
 	globalpal = tspr->pal;
@@ -4751,8 +5138,23 @@ drawsprite (long snum)
 		else
 			transmaskwallscan(xb1[MAXWALLSB-1],xb2[MAXWALLSB-1]);
 	}
-	else if ((cstat&48) == 32)
+
+	//else if ((cstat&48) == 32)
+	//{
+	//	if ((cstat&64) != 0)
+	//		if ((globalposz > tspr->z) == ((cstat&8)==0))
+	//			return;
+
+	// To implement eduke32 sloped floor aligned sprites
+	else if (((cstat & 48) == 32) || (((cstat & 48) == 48) && !isvoxel))
 	{
+		if (getspriteslope(tspr) != 0)
+		{
+			drawslopedfloorsprite(tspr, sectnum, tilenum, yp);
+			if (automapping == 1) show2dsprite[spritenum >> 3] |= pow2char[spritenum & 7];
+			return;
+		}
+
 		if ((cstat&64) != 0)
 			if ((globalposz > tspr->z) == ((cstat&8)==0))
 				return;
@@ -5782,6 +6184,9 @@ hitscan(long xs, long ys, long zs, short sectnum, long vx, long vy, long vz,
 	short nextsector;
 	char clipyou;
 
+	// eduke32 sloped floor sprites
+	long slpheinum, slpcosang, slpsinang, slpdax, slpday, slpj, slpi;
+
 	*hitsect = -1; *hitwall = -1; *hitsprite = -1;
 	if (sectnum < 0) return(-1);
 
@@ -5915,6 +6320,18 @@ hitscan(long xs, long ys, long zs, short sectnum, long vx, long vy, long vz,
 			switch(cstat&48)
 			{
 				case 0:
+					if (hasmodel3d(spr->picnum))
+					{
+						if (hitscanmodel3d(spr, xs, ys, zs, vx, vy, vz, &intx, &inty, &intz))
+						{
+							if (klabs(intx - xs) + klabs(inty - ys) < klabs((*hitx) - xs) + klabs((*hity) - ys))
+							{
+								*hitsect = dasector; *hitwall = -1; *hitsprite = z;
+								*hitx = intx; *hity = inty; *hitz = intz;
+							}
+						}
+						break;
+					}
 					topt = vx*(x1-xs) + vy*(y1-ys); if (topt <= 0) continue;
 					bot = vx*vx + vy*vy; if (bot == 0) continue;
 
@@ -5968,57 +6385,68 @@ hitscan(long xs, long ys, long zs, short sectnum, long vx, long vy, long vz,
 					}
 					break;
 				case 32:
-					if (vz == 0) continue;
-					intz = z1;
-					if (((intz-zs)^vz) < 0) continue;
-					if ((cstat&64) != 0)
-						if ((zs > intz) == ((cstat&8)==0)) continue;
+				case 48:
+					if (((cstat & 48) == 48) && (voxoff[spr->picnum][0] != 0)) break;
+					if (getspriteslope(spr) == 0)
+					{
+						if (vz == 0) continue;
+						intz = z1;
+						if (((intz - zs) ^ vz) < 0) continue;
+						if ((cstat & 64) != 0)
+							if ((zs > intz) == ((cstat & 8) == 0)) continue;
 
-					intx = xs+scale(intz-zs,vx,vz);
-					inty = ys+scale(intz-zs,vy,vz);
+						intx = xs + scale(intz - zs, vx, vz);
+						inty = ys + scale(intz - zs, vy, vz);
+					}
+					else
+					{
+						slpheinum = (long)getspriteslope(spr);
+						slpcosang = sintable[(spr->ang + 512) & 2047];
+						slpsinang = sintable[spr->ang & 2047];
+						slpdax = (slpheinum * slpsinang) << 1;
+						slpday = (slpheinum * (-slpcosang)) << 1;
+						slpj = (vz << 8) - dmulscale15(slpdax, vy, -slpday, vx);
+						if (slpj == 0) continue;
+						if ((cstat & 64) != 0)
+							if ((slpj < 0) == ((cstat & 8) == 0)) continue;
+						slpi = ((spr->z - zs) << 8) + dmulscale15(slpdax, ys - spr->y, -slpday, xs - spr->x);
+						if (((slpi ^ slpj) < 0) || ((klabs(slpi) >> 14) >= klabs(slpj))) continue;
+						slpi = divscale16(slpi, slpj);
+						intx = xs + mulscale16(vx, slpi);
+						inty = ys + mulscale16(vy, slpi);
+						intz = zs + mulscale16(vz, slpi);
+					}
 
-					if (klabs(intx-xs)+klabs(inty-ys) > klabs((*hitx)-xs)+klabs((*hity)-ys)) continue;
+					if (klabs(intx - xs) + klabs(inty - ys) > klabs((*hitx) - xs) + klabs((*hity) - ys)) continue;
 
-					tilenum = spr->picnum;
-					xoff = (long)((signed char)((picanm[tilenum]>>8)&255))+((long)spr->xoffset);
-					yoff = (long)((signed char)((picanm[tilenum]>>16)&255))+((long)spr->yoffset);
-					if ((cstat&4) > 0) xoff = -xoff;
-					if ((cstat&8) > 0) yoff = -yoff;
-
-					ang = spr->ang;
-					cosang = sintable[(ang+512)&2047]; sinang = sintable[ang];
-					xspan = tilesizx[tilenum]; xrepeat = spr->xrepeat;
-					yspan = tilesizy[tilenum]; yrepeat = spr->yrepeat;
-
-					dax = ((xspan>>1)+xoff)*xrepeat; day = ((yspan>>1)+yoff)*yrepeat;
-					x1 += dmulscale16(sinang,dax,cosang,day)-intx;
-					y1 += dmulscale16(sinang,day,-cosang,dax)-inty;
-					l = xspan*xrepeat;
-					x2 = x1 - mulscale16(sinang,l);
-					y2 = y1 + mulscale16(cosang,l);
-					l = yspan*yrepeat;
-					k = -mulscale16(cosang,l); x3 = x2+k; x4 = x1+k;
-					k = -mulscale16(sinang,l); y3 = y2+k; y4 = y1+k;
+					getfloorspritepoints(spr, spr->x, spr->y,
+					                     &x1, &x2, &x3, &x4,
+					                     &y1, &y2, &y3, &y4,
+					                     &dax, &day, &k, &l);
+					x1 -= intx; y1 -= inty;
+					x2 -= intx; y2 -= inty;
+					x3 -= intx; y3 -= inty;
+					x4 -= intx; y4 -= inty;
 
 					clipyou = 0;
-					if ((y1^y2) < 0)
+					if ((y1 ^ y2) < 0)
 					{
-						if ((x1^x2) < 0) clipyou ^= (x1*y2<x2*y1)^(y1<y2);
+						if ((x1 ^ x2) < 0) clipyou ^= (x1 * y2 < x2 * y1) ^ (y1 < y2);
 						else if (x1 >= 0) clipyou ^= 1;
 					}
-					if ((y2^y3) < 0)
+					if ((y2 ^ y3) < 0)
 					{
-						if ((x2^x3) < 0) clipyou ^= (x2*y3<x3*y2)^(y2<y3);
+						if ((x2 ^ x3) < 0) clipyou ^= (x2 * y3 < x3 * y2) ^ (y2 < y3);
 						else if (x2 >= 0) clipyou ^= 1;
 					}
-					if ((y3^y4) < 0)
+					if ((y3 ^ y4) < 0)
 					{
-						if ((x3^x4) < 0) clipyou ^= (x3*y4<x4*y3)^(y3<y4);
+						if ((x3 ^ x4) < 0) clipyou ^= (x3 * y4 < x4 * y3) ^ (y3 < y4);
 						else if (x3 >= 0) clipyou ^= 1;
 					}
-					if ((y4^y1) < 0)
+					if ((y4 ^ y1) < 0)
 					{
-						if ((x4^x1) < 0) clipyou ^= (x4*y1<x1*y4)^(y4<y1);
+						if ((x4 ^ x1) < 0) clipyou ^= (x4 * y1 < x1 * y4) ^ (y4 < y1);
 						else if (x4 >= 0) clipyou ^= 1;
 					}
 
@@ -6276,6 +6704,8 @@ lastwall(short point)
 }                                                        \
 
 long clipmoveboxtracenum = 3;
+static long slsprsafex = 0, slsprsafey = 0;
+static short slsprsafesect = -1;
 clipmove (long *x, long *y, long *z, short *sectnum,
 			 long xvect, long yvect,
 			 long walldist, long ceildist, long flordist, unsigned long cliptype)
@@ -6290,6 +6720,20 @@ clipmove (long *x, long *y, long *z, short *sectnum,
 	long bsz, dax, day, xoff, yoff, xspan, yspan, cosang, sinang, tilenum;
 	long xrepeat, yrepeat, gx, gy, dx, dy, dasprclipmask, dawalclipmask;
 	long hitwall, cnt, clipyou;
+
+	// 3d model collision
+	long sx, sy, nx, ny, remx, remy, dot;
+
+	// eduke32 sloped floor sprites
+	long slpz0, slpz1, slpz2, slpz3, slpminz, slpmaxz, slpplanez, slpplanez2, slopez;
+	long headz, feetz, playerh, stepallow, secceilz, secflorz;
+	long slparx[4], slpary[4], slpstep, slp1sthit, slppushd;
+	long slpdzstart, slpdzend, slphitpx, slphitpy, slpdenom, slpfrac;
+	long slpx, slpy, slpdx, slpdy, slplen, slpnx, slpny;
+	long slpcos, slpsin, slpsign, slptestx, slptesty;
+	long slopespanr, slopezlo, slopezhi, slpreqheight;
+	char slpinquad, slpinsideq, slpblocked, slphitwedge;
+
 
 	if (((xvect|yvect) == 0) || (*sectnum < 0)) return(0);
 	retval = 0;
@@ -6392,6 +6836,29 @@ clipmove (long *x, long *y, long *z, short *sectnum,
 			switch(cstat&48)
 			{
 				case 0:
+					if (hasmodel3d(spr->picnum))
+					{
+						if (clipmodel3d(spr, *x, *y, goalx, goaly, *z, walldist, ceildist, flordist, &sx, &sy, &nx, &ny))
+						{
+							// FPS-independent tangent slide projection (zero per-frame bias accumulation)
+							remx = goalx - sx;
+							remy = goaly - sy;
+							dot  = dmulscale14(remx, nx, remy, ny);
+							if (dot < 0)
+							{
+								goalx = sx + remx - mulscale14(nx, dot);
+								goaly = sy + remy - mulscale14(ny, dot);
+							}
+							else
+							{
+								goalx = sx;
+								goaly = sy;
+							}
+							retval = (short)j + 49152;
+						}
+						break;
+					}
+					if ((x1 >= xmin) && (x1 <= xmax) && (y1 >= ymin) && (y1 <= ymax))
 					if ((x1 >= xmin) && (x1 <= xmax) && (y1 >= ymin) && (y1 <= ymax))
 					{
 						k = ((tilesizy[spr->picnum]*spr->yrepeat)<<2);
@@ -6448,57 +6915,299 @@ clipmove (long *x, long *y, long *z, short *sectnum,
 					}
 					break;
 				case 32:
-					daz = spr->z+ceildist;
-					daz2 = spr->z-flordist;
-					if (((*z) < daz) && ((*z) > daz2))
+				case 48:
+					if (((cstat & 48) == 48) && (voxoff[spr->picnum][0] != 0)) break;
 					{
-						if ((cstat&64) != 0)
-							if (((*z) > spr->z) == ((cstat&8)==0)) continue;
+						getfloorspritepoints(spr, x1, y1,
+						                     &rxi[0], &rxi[1], &rxi[2], &rxi[3],
+						                     &ryi[0], &ryi[1], &ryi[2], &ryi[3],
+						                     &slpz0, &slpz1, &slpz2, &slpz3);
+						slpminz = slpz0; slpmaxz = slpz0;
+						if (slpz1 < slpminz) slpminz = slpz1; if (slpz1 > slpmaxz) slpmaxz = slpz1;
+						if (slpz2 < slpminz) slpminz = slpz2; if (slpz2 > slpmaxz) slpmaxz = slpz2;
+						if (slpz3 < slpminz) slpminz = slpz3; if (slpz3 > slpmaxz) slpmaxz = slpz3;
 
-						tilenum = spr->picnum;
-						xoff = (long)((signed char)((picanm[tilenum]>>8)&255))+((long)spr->xoffset);
-						yoff = (long)((signed char)((picanm[tilenum]>>16)&255))+((long)spr->yoffset);
-						if ((cstat&4) > 0) xoff = -xoff;
-						if ((cstat&8) > 0) yoff = -yoff;
+						slpplanez  = getfloorspritezofslope(spr, *x, *y);
+						slpplanez2 = getfloorspritezofslope(spr, goalx, goaly);
 
-						k = spr->ang;
-						cosang = sintable[(k+512)&2047]; sinang = sintable[k];
-						xspan = tilesizx[tilenum]; xrepeat = spr->xrepeat;
-						yspan = tilesizy[tilenum]; yrepeat = spr->yrepeat;
+						if ((cstat & 64) != 0)
+							if (((*z) > slpplanez) == ((cstat & 8) == 0)) continue;
 
-						dax = ((xspan>>1)+xoff)*xrepeat; day = ((yspan>>1)+yoff)*yrepeat;
-						rxi[0] = x1 + dmulscale16(sinang,dax,cosang,day);
-						ryi[0] = y1 + dmulscale16(sinang,day,-cosang,dax);
-						l = xspan*xrepeat;
-						rxi[1] = rxi[0] - mulscale16(sinang,l);
-						ryi[1] = ryi[0] + mulscale16(cosang,l);
-						l = yspan*yrepeat;
-						k = -mulscale16(cosang,l); rxi[2] = rxi[1]+k; rxi[3] = rxi[0]+k;
-						k = -mulscale16(sinang,l); ryi[2] = ryi[1]+k; ryi[3] = ryi[0]+k;
-
-						dax = mulscale14(sintable[(spr->ang-256+512)&2047],walldist);
-						day = mulscale14(sintable[(spr->ang-256)&2047],walldist);
-
-						if ((rxi[0]-(*x))*(ryi[1]-(*y)) < (rxi[1]-(*x))*(ryi[0]-(*y)))
+						// 1. Projectiles / rockets / bombs (flordist < 14<<8): thin sloped slab (+-10<<8)
+						if (flordist < (14 << 8))
 						{
-							if (clipinsideboxline(cx,cy,rxi[1],ryi[1],rxi[0],ryi[0],rad) != 0)
-								addclipline(rxi[1]-day,ryi[1]+dax,rxi[0]+dax,ryi[0]+day,(short)j+49152);
+							slpdzstart = (*z) - slpplanez;
+							slpdzend   = (*z) - slpplanez2;
+							if ((klabs(slpdzstart) <= (10 << 8)) || (klabs(slpdzend) <= (10 << 8)) || ((slpdzstart ^ slpdzend) < 0))
+							{
+								slpdenom = slpdzstart - slpdzend;
+								if (slpdenom != 0)
+								{
+									slpfrac = divscale16(slpdzstart, slpdenom);
+									if (slpfrac < 0) slpfrac = 0;
+									if (slpfrac > 65536L) slpfrac = 65536L;
+									slphitpx = (*x) + mulscale16(goalx - (*x), slpfrac);
+									slphitpy = (*y) + mulscale16(goaly - (*y), slpfrac);
+								}
+								else
+								{
+									slphitpx = goalx;
+									slphitpy = goaly;
+								}
+								slpinquad = 0;
+								if (((ryi[0] - slphitpy) ^ (ryi[1] - slphitpy)) < 0)
+								{
+									if (((rxi[0] - slphitpx) ^ (rxi[1] - slphitpx)) < 0)
+										slpinquad ^= ((rxi[0] - slphitpx) * (ryi[1] - slphitpy) < (rxi[1] - slphitpx) * (ryi[0] - slphitpy)) ^ ((ryi[0] - slphitpy) < (ryi[1] - slphitpy));
+									else if ((rxi[0] - slphitpx) >= 0) slpinquad ^= 1;
+								}
+								if (((ryi[1] - slphitpy) ^ (ryi[2] - slphitpy)) < 0)
+								{
+									if (((rxi[1] - slphitpx) ^ (rxi[2] - slphitpx)) < 0)
+										slpinquad ^= ((rxi[1] - slphitpx) * (ryi[2] - slphitpy) < (rxi[2] - slphitpx) * (ryi[1] - slphitpy)) ^ ((ryi[1] - slphitpy) < (ryi[2] - slphitpy));
+									else if ((rxi[1] - slphitpx) >= 0) slpinquad ^= 1;
+								}
+								if (((ryi[2] - slphitpy) ^ (ryi[3] - slphitpy)) < 0)
+								{
+									if (((rxi[2] - slphitpx) ^ (rxi[3] - slphitpx)) < 0)
+										slpinquad ^= ((rxi[2] - slphitpx) * (ryi[3] - slphitpy) < (rxi[3] - slphitpx) * (ryi[2] - slphitpy)) ^ ((ryi[2] - slphitpy) < (ryi[3] - slphitpy));
+									else if ((rxi[2] - slphitpx) >= 0) slpinquad ^= 1;
+								}
+								if (((ryi[3] - slphitpy) ^ (ryi[0] - slphitpy)) < 0)
+								{
+									if (((rxi[3] - slphitpx) ^ (rxi[0] - slphitpx)) < 0)
+										slpinquad ^= ((rxi[3] - slphitpx) * (ryi[0] - slphitpy) < (rxi[0] - slphitpx) * (ryi[3] - slphitpy)) ^ ((ryi[3] - slphitpy) < (ryi[0] - slphitpy));
+									else if ((rxi[3] - slphitpx) >= 0) slpinquad ^= 1;
+								}
+								if (slpinquad != 0)
+								{
+									goalx  = slphitpx;
+									goaly  = slphitpy;
+									retval = (short)j + 49152;
+									break;
+								}
+							}
+							continue;
 						}
-						else if ((rxi[2]-(*x))*(ryi[3]-(*y)) < (rxi[3]-(*x))*(ryi[2]-(*y)))
+
+						// 2. Sloped floor sprite swept solver (capsule-edge lookahead + true uphill normal)
+						if (getspriteslope(spr) != 0)
 						{
-							if (clipinsideboxline(cx,cy,rxi[3],ryi[3],rxi[2],ryi[2],rad) != 0)
-								addclipline(rxi[3]+day,ryi[3]-dax,rxi[2]-dax,ryi[2]-day,(short)j+49152);
+							dax = mulscale14(sintable[(spr->ang - 256 + 512) & 2047], walldist);
+							day = mulscale14(sintable[(spr->ang - 256) & 2047], walldist);
+							slparx[0] = rxi[0] + dax; slpary[0] = ryi[0] + day;
+							slparx[1] = rxi[1] - day; slpary[1] = ryi[1] + dax;
+							slparx[2] = rxi[2] - dax; slpary[2] = ryi[2] - day;
+							slparx[3] = rxi[3] + day; slpary[3] = ryi[3] - dax;
+
+							headz = (*z) - ceildist;
+							feetz = (*z) + flordist;
+							playerh = ceildist + flordist;
+							slpreqheight = playerh + (14 << 8); // Stop earlier before crouch/ceiling crush triggers
+							stepallow = (16 << 8);
+							slopespanr = (klabs((long)getspriteslope(spr)) * walldist) >> 8;
+							slp1sthit = -1;
+							slphitwedge = 0;
+
+							for (slpstep = 0; slpstep <= 16; slpstep++)
+							{
+								slpx = (*x) + (((goalx - (*x)) * slpstep) >> 4);
+								slpy = (*y) + (((goaly - (*y)) * slpstep) >> 4);
+
+								slpinsideq = 0;
+								if (((slpary[0] - slpy) ^ (slpary[1] - slpy)) < 0)
+								{
+									if (((slparx[0] - slpx) ^ (slparx[1] - slpx)) < 0)
+										slpinsideq ^= ((slparx[0] - slpx) * (slpary[1] - slpy) < (slparx[1] - slpx) * (slpary[0] - slpy)) ^ ((slpary[0] - slpy) < (slpary[1] - slpy));
+									else if ((slparx[0] - slpx) >= 0) slpinsideq ^= 1;
+								}
+								if (((slpary[1] - slpy) ^ (slpary[2] - slpy)) < 0)
+								{
+									if (((slparx[1] - slpx) ^ (slparx[2] - slpx)) < 0)
+										slpinsideq ^= ((slparx[1] - slpx) * (slpary[2] - slpy) < (slparx[2] - slpx) * (slpary[1] - slpy)) ^ ((slpary[1] - slpy) < (slpary[2] - slpy));
+									else if ((slparx[1] - slpx) >= 0) slpinsideq ^= 1;
+								}
+								if (((slpary[2] - slpy) ^ (slpary[3] - slpy)) < 0)
+								{
+									if (((slparx[2] - slpx) ^ (slparx[3] - slpx)) < 0)
+										slpinsideq ^= ((slparx[2] - slpx) * (slpary[3] - slpy) < (slparx[3] - slpx) * (slpary[2] - slpy)) ^ ((slpary[2] - slpy) < (slpary[3] - slpy));
+									else if ((slparx[2] - slpx) >= 0) slpinsideq ^= 1;
+								}
+								if (((slpary[3] - slpy) ^ (slpary[0] - slpy)) < 0)
+								{
+									if (((slparx[3] - slpx) ^ (slparx[0] - slpx)) < 0)
+										slpinsideq ^= ((slparx[3] - slpx) * (slpary[0] - slpy) < (slparx[0] - slpx) * (slpary[3] - slpy)) ^ ((slpary[3] - slpy) < (slpary[0] - slpy));
+									else if ((slparx[3] - slpx) >= 0) slpinsideq ^= 1;
+								}
+								if (!slpinsideq) continue;
+
+								slopez = getfloorspritezofslope(spr, slpx, slpy);
+								if (slopez < slpminz) slopez = slpminz;
+								if (slopez > slpmaxz) slopez = slpmaxz;
+
+								slopezlo  = slopez + slopespanr; if (slopezlo > slpmaxz) slopezlo = slpmaxz;
+								slopezhi = slopez - slopespanr; if (slopezhi < slpminz) slopezhi = slpminz;
+
+								slpblocked = 0;
+								if ((slopez > headz) && (slopez < feetz - stepallow))
+								{
+									slpblocked = 1;
+									slphitwedge = (slpstep > 0) ? 0 : 1;
+								}
+								else if (spr->sectnum >= 0)
+								{
+									getzsofslope(spr->sectnum, slpx, slpy, &secceilz, &secflorz);
+									if ((slopez <= headz) && ((secflorz - slopezlo) < slpreqheight))
+									{
+										slpblocked = 1;
+										slphitwedge = 1;
+									}
+									else if ((slopez >= feetz - stepallow) && ((slopezhi - secceilz) < slpreqheight))
+									{
+										slpblocked = 1;
+										slphitwedge = 2;
+									}
+								}
+
+								if (slpblocked)
+								{
+									slp1sthit = slpstep;
+									break;
+								}
+							}
+
+							if (slp1sthit < 0)
+							{
+								if (flordist >= (14 << 8))
+								{
+									slsprsafex    = goalx;
+									slsprsafey    = goaly;
+									slsprsafesect = *sectnum;
+								}
+							}
+							else
+							{
+								if (slphitwedge != 0)
+								{
+									// Fixed sign (+1 when slope > 0): pushes strictly UPHILL out of floor wedge!
+									slpcos   = sintable[(spr->ang + 512) & 2047];
+									slpsin   = sintable[spr->ang & 2047];
+									slpsign = (getspriteslope(spr) > 0) ? 1L : -1L;
+									if (slphitwedge == 2) slpsign = -slpsign;
+									slpnx = slpcos * slpsign;
+									slpny = slpsin * slpsign;
+								}
+								else
+								{
+									slpdx = (*x) - spr->x;
+									slpdy = (*y) - spr->y;
+									if ((slpdx == 0) && (slpdy == 0)) { slpdx = (*x) - goalx; slpdy = (*y) - goaly; }
+									slplen = nsqrtasm((slpdx >> 2) * (slpdx >> 2) + (slpdy >> 2) * (slpdy >> 2)) << 2;
+									if (slplen > 0)
+									{
+										slpnx = scale(slpdx, 16384L, slplen);
+										slpny = scale(slpdy, 16384L, slplen);
+									}
+									else
+									{
+										slpnx = 0;
+										slpny = 0;
+									}
+								}
+
+								if (slp1sthit > 0)
+								{
+									sx = (*x) + (((goalx - (*x)) * (slp1sthit - 1)) >> 4);
+									sy = (*y) + (((goaly - (*y)) * (slp1sthit - 1)) >> 4);
+								}
+								else
+								{
+									sx = *x;
+									sy = *y;
+									if ((slpnx | slpny) != 0)
+									{
+										for (slppushd = 4; slppushd <= 48; slppushd += 4)
+										{
+											slptestx = (*x) + mulscale14(slpnx, slppushd);
+											slptesty = (*y) + mulscale14(slpny, slppushd);
+											slopez = getfloorspritezofslope(spr, slptestx, slptesty);
+											if (slopez < slpminz) slopez = slpminz;
+											if (slopez > slpmaxz) slopez = slpmaxz;
+											slopezlo  = slopez + slopespanr; if (slopezlo > slpmaxz) slopezlo = slpmaxz;
+											slopezhi = slopez - slopespanr; if (slopezhi < slpminz) slopezhi = slpminz;
+											getzsofslope(spr->sectnum, slptestx, slptesty, &secceilz, &secflorz);
+											if (!((slopez > headz) && (slopez < feetz - stepallow)) &&
+											    !((slopez <= headz) && ((secflorz - slopezlo) < slpreqheight)) &&
+											    !((slopez >= feetz - stepallow) && ((slopezhi - secceilz) < slpreqheight)))
+											{
+												sx = slptestx;
+												sy = slptesty;
+												break;
+											}
+										}
+									}
+									if ((sx == *x) && (sy == *y) && (slsprsafesect == *sectnum))
+									{
+										sx = slsprsafex;
+										sy = slsprsafey;
+									}
+								}
+
+								if ((slpnx | slpny) != 0)
+								{
+									remx = goalx - sx;
+									remy = goaly - sy;
+									dot  = dmulscale14(remx, slpnx, remy, slpny);
+									if (dot < 0)
+									{
+										goalx = sx + remx - mulscale14(slpnx, dot);
+										goaly = sy + remy - mulscale14(slpny, dot);
+									}
+									else
+									{
+										goalx = sx;
+										goaly = sy;
+									}
+								}
+								else
+								{
+									goalx = sx;
+									goaly = sy;
+								}
+								retval = (short)j + 49152;
+							}
+							continue;
 						}
 
-						if ((rxi[1]-(*x))*(ryi[2]-(*y)) < (rxi[2]-(*x))*(ryi[1]-(*y)))
+						// 3. Flat floor sprite (slope == 0): original Build Engine logic
+						daz  = spr->z + ceildist;
+						daz2 = spr->z - flordist;
+						if (((*z) < daz) && ((*z) > daz2))
 						{
-							if (clipinsideboxline(cx,cy,rxi[2],ryi[2],rxi[1],ryi[1],rad) != 0)
-								addclipline(rxi[2]-dax,ryi[2]-day,rxi[1]-day,ryi[1]+dax,(short)j+49152);
-						}
-						else if ((rxi[3]-(*x))*(ryi[0]-(*y)) < (rxi[0]-(*x))*(ryi[3]-(*y)))
-						{
-							if (clipinsideboxline(cx,cy,rxi[0],ryi[0],rxi[3],ryi[3],rad) != 0)
-								addclipline(rxi[0]+dax,ryi[0]+day,rxi[3]+day,ryi[3]-dax,(short)j+49152);
+							dax = mulscale14(sintable[(spr->ang - 256 + 512) & 2047], walldist);
+							day = mulscale14(sintable[(spr->ang - 256) & 2047], walldist);
+
+							if ((rxi[0] - (*x)) * (ryi[1] - (*y)) < (rxi[1] - (*x)) * (ryi[0] - (*y)))
+							{
+								if (clipinsideboxline(cx, cy, rxi[1], ryi[1], rxi[0], ryi[0], rad) != 0)
+									addclipline(rxi[1] - day, ryi[1] + dax, rxi[0] + dax, ryi[0] + day, (short)j + 49152);
+							}
+							else if ((rxi[2] - (*x)) * (ryi[3] - (*y)) < (rxi[3] - (*x)) * (ryi[2] - (*y)))
+							{
+								if (clipinsideboxline(cx, cy, rxi[3], ryi[3], rxi[2], ryi[2], rad) != 0)
+									addclipline(rxi[3] + day, ryi[3] - dax, rxi[2] - dax, ryi[2] - day, (short)j + 49152);
+							}
+
+							if ((rxi[1] - (*x)) * (ryi[2] - (*y)) < (rxi[2] - (*x)) * (ryi[1] - (*y)))
+							{
+								if (clipinsideboxline(cx, cy, rxi[2], ryi[2], rxi[1], ryi[1], rad) != 0)
+									addclipline(rxi[2] - dax, ryi[2] - day, rxi[1] - day, ryi[1] + dax, (short)j + 49152);
+							}
+							else if ((rxi[3] - (*x)) * (ryi[0] - (*y)) < (rxi[0] - (*x)) * (ryi[3] - (*y)))
+							{
+								if (clipinsideboxline(cx, cy, rxi[0], ryi[0], rxi[3], ryi[3], rad) != 0)
+									addclipline(rxi[0] + dax, ryi[0] + day, rxi[3] + day, ryi[3] - dax, (short)j + 49152);
+							}
 						}
 					}
 					break;
@@ -7447,8 +8156,8 @@ krand()
 }
 
 getzrange(long x, long y, long z, short sectnum,
-			 long *ceilz, long *ceilhit, long *florz, long *florhit,
-			 long walldist, unsigned long cliptype)
+	long *ceilz, long *ceilhit, long *florz, long *florhit,
+	long walldist, unsigned long cliptype)
 {
 	sectortype *sec;
 	walltype *wal, *wal2;
@@ -7460,6 +8169,9 @@ getzrange(long x, long y, long z, short sectnum,
 	short cstat;
 	char bad, clipyou;
 
+	// 3d model collision
+	long mdlceil, mdlflor;
+
 	if (sectnum < 0)
 	{
 		*ceilz = 0x80000000; *ceilhit = -1;
@@ -7467,16 +8179,16 @@ getzrange(long x, long y, long z, short sectnum,
 		return;
 	}
 
-		//Extra walldist for sprites on sector lines
-	i = walldist+MAXCLIPDIST+1;
-	xmin = x-i; ymin = y-i;
-	xmax = x+i; ymax = y+i;
+	//Extra walldist for sprites on sector lines
+	i = walldist + MAXCLIPDIST + 1;
+	xmin = x - i; ymin = y - i;
+	xmax = x + i; ymax = y + i;
 
-	getzsofslope(sectnum,x,y,ceilz,florz);
-	*ceilhit = sectnum+16384; *florhit = sectnum+16384;
+	getzsofslope(sectnum, x, y, ceilz, florz);
+	*ceilhit = sectnum + 16384; *florhit = sectnum + 16384;
 
-	dawalclipmask = (cliptype&65535);
-	dasprclipmask = (cliptype>>16);
+	dawalclipmask = (cliptype & 65535);
+	dasprclipmask = (cliptype >> 16);
 
 	clipsectorlist[0] = sectnum;
 	clipsectcnt = 0; clipsectnum = 1;
@@ -7485,7 +8197,7 @@ getzrange(long x, long y, long z, short sectnum,
 	{
 		sec = &sector[clipsectorlist[clipsectcnt]];
 		startwall = sec->wallptr; endwall = startwall + sec->wallnum;
-		for(j=startwall,wal=&wall[startwall];j<endwall;j++,wal++)
+		for (j = startwall, wal = &wall[startwall]; j < endwall; j++, wal++)
 		{
 			k = wal->nextsector;
 			if (k >= 0)
@@ -7498,43 +8210,43 @@ getzrange(long x, long y, long z, short sectnum,
 				if ((y1 < ymin) && (y2 < ymin)) continue;
 				if ((y1 > ymax) && (y2 > ymax)) continue;
 
-				dx = x2-x1; dy = y2-y1;
-				if (dx*(y-y1) < (x-x1)*dy) continue; //back
-				if (dx > 0) dax = dx*(ymin-y1); else dax = dx*(ymax-y1);
-				if (dy > 0) day = dy*(xmax-x1); else day = dy*(xmin-x1);
+				dx = x2 - x1; dy = y2 - y1;
+				if (dx*(y - y1) < (x - x1)*dy) continue; //back
+				if (dx > 0) dax = dx * (ymin - y1); else dax = dx * (ymax - y1);
+				if (dy > 0) day = dy * (xmax - x1); else day = dy * (xmin - x1);
 				if (dax >= day) continue;
 
 				if (wal->cstat&dawalclipmask) continue;
 				sec = &sector[k];
 				if (editstatus == 0)
 				{
-					if (((sec->ceilingstat&1) == 0) && (z <= sec->ceilingz+(3<<8))) continue;
-					if (((sec->floorstat&1) == 0) && (z >= sec->floorz-(3<<8))) continue;
+					if (((sec->ceilingstat & 1) == 0) && (z <= sec->ceilingz + (3 << 8))) continue;
+					if (((sec->floorstat & 1) == 0) && (z >= sec->floorz - (3 << 8))) continue;
 				}
 
-				for(i=clipsectnum-1;i>=0;i--) if (clipsectorlist[i] == k) break;
+				for (i = clipsectnum - 1; i >= 0; i--) if (clipsectorlist[i] == k) break;
 				if (i < 0) clipsectorlist[clipsectnum++] = k;
 
-				if ((x1 < xmin+MAXCLIPDIST) && (x2 < xmin+MAXCLIPDIST)) continue;
-				if ((x1 > xmax-MAXCLIPDIST) && (x2 > xmax-MAXCLIPDIST)) continue;
-				if ((y1 < ymin+MAXCLIPDIST) && (y2 < ymin+MAXCLIPDIST)) continue;
-				if ((y1 > ymax-MAXCLIPDIST) && (y2 > ymax-MAXCLIPDIST)) continue;
-				if (dx > 0) dax += dx*MAXCLIPDIST; else dax -= dx*MAXCLIPDIST;
-				if (dy > 0) day -= dy*MAXCLIPDIST; else day += dy*MAXCLIPDIST;
+				if ((x1 < xmin + MAXCLIPDIST) && (x2 < xmin + MAXCLIPDIST)) continue;
+				if ((x1 > xmax - MAXCLIPDIST) && (x2 > xmax - MAXCLIPDIST)) continue;
+				if ((y1 < ymin + MAXCLIPDIST) && (y2 < ymin + MAXCLIPDIST)) continue;
+				if ((y1 > ymax - MAXCLIPDIST) && (y2 > ymax - MAXCLIPDIST)) continue;
+				if (dx > 0) dax += dx * MAXCLIPDIST; else dax -= dx * MAXCLIPDIST;
+				if (dy > 0) day -= dy * MAXCLIPDIST; else day += dy * MAXCLIPDIST;
 				if (dax >= day) continue;
 
-					//It actually got here, through all the continue's!!!
-				getzsofslope((short)k,x,y,&daz,&daz2);
-				if (daz > *ceilz) { *ceilz = daz; *ceilhit = k+16384; }
-				if (daz2 < *florz) { *florz = daz2; *florhit = k+16384; }
+				//It actually got here, through all the continue's!!!
+				getzsofslope((short)k, x, y, &daz, &daz2);
+				if (daz > *ceilz) { *ceilz = daz; *ceilhit = k + 16384; }
+				if (daz2 < *florz) { *florz = daz2; *florhit = k + 16384; }
 			}
 		}
 		clipsectcnt++;
 	} while (clipsectcnt < clipsectnum);
 
-	for(i=0;i<clipsectnum;i++)
+	for (i = 0; i < clipsectnum; i++)
 	{
-		for(j=headspritesect[clipsectorlist[i]];j>=0;j=nextspritesect[j])
+		for (j = headspritesect[clipsectorlist[i]]; j >= 0; j = nextspritesect[j])
 		{
 			spr = &sprite[j];
 			cstat = spr->cstat;
@@ -7543,97 +8255,97 @@ getzrange(long x, long y, long z, short sectnum,
 				x1 = spr->x; y1 = spr->y;
 
 				clipyou = 0;
-				switch(cstat&48)
+				switch (cstat & 48)
 				{
-					case 0:
-						k = walldist+(spr->clipdist<<2)+1;
-						if ((klabs(x1-x) <= k) && (klabs(y1-y) <= k))
+				case 0:
+					if (hasmodel3d(spr->picnum))
+					{
+						if (getzrangemodel3d(spr, x, y, z, walldist, &mdlceil, &mdlflor))
 						{
-							daz = spr->z;
-							k = ((tilesizy[spr->picnum]*spr->yrepeat)<<1);
-							if (cstat&128) daz += k;
-							if (picanm[spr->picnum]&0x00ff0000) daz -= ((long)((signed char)((picanm[spr->picnum]>>16)&255))*spr->yrepeat<<2);
-							daz2 = daz - (k<<1);
-							clipyou = 1;
+							if (mdlceil > *ceilz) { *ceilz = mdlceil; *ceilhit = j + 49152; }
+							if (mdlflor < *florz) { *florz = mdlflor; *florhit = j + 49152; }
 						}
 						break;
-					case 16:
-						tilenum = spr->picnum;
-						xoff = (long)((signed char)((picanm[tilenum]>>8)&255))+((long)spr->xoffset);
-						if ((cstat&4) > 0) xoff = -xoff;
-						k = spr->ang; l = spr->xrepeat;
-						dax = sintable[k&2047]*l; day = sintable[(k+1536)&2047]*l;
-						l = tilesizx[tilenum]; k = (l>>1)+xoff;
-						x1 -= mulscale16(dax,k); x2 = x1+mulscale16(dax,l);
-						y1 -= mulscale16(day,k); y2 = y1+mulscale16(day,l);
-						if (clipinsideboxline(x,y,x1,y1,x2,y2,walldist+1) != 0)
-						{
-							daz = spr->z; k = ((tilesizy[spr->picnum]*spr->yrepeat)<<1);
-							if (cstat&128) daz += k;
-							if (picanm[spr->picnum]&0x00ff0000) daz -= ((long)((signed char)((picanm[spr->picnum]>>16)&255))*spr->yrepeat<<2);
-							daz2 = daz-(k<<1);
-							clipyou = 1;
-						}
-						break;
-					case 32:
-						daz = spr->z; daz2 = daz;
+					}
+					k = walldist + (spr->clipdist << 2) + 1;
+					if ((klabs(x1 - x) <= k) && (klabs(y1 - y) <= k))
+					{
+						daz = spr->z;
+						k = ((tilesizy[spr->picnum] * spr->yrepeat) << 1);
+						if (cstat & 128) daz += k;
+						if (picanm[spr->picnum] & 0x00ff0000) daz -= ((long)((signed char)((picanm[spr->picnum] >> 16) & 255))*spr->yrepeat << 2);
+						daz2 = daz - (k << 1);
+						clipyou = 1;
+					}
+					break;
+				case 16:
+					tilenum = spr->picnum;
+					xoff = (long)((signed char)((picanm[tilenum] >> 8) & 255)) + ((long)spr->xoffset);
+					if ((cstat & 4) > 0) xoff = -xoff;
+					k = spr->ang; l = spr->xrepeat;
+					dax = sintable[k & 2047] * l; day = sintable[(k + 1536) & 2047] * l;
+					l = tilesizx[tilenum]; k = (l >> 1) + xoff;
+					x1 -= mulscale16(dax, k); x2 = x1 + mulscale16(dax, l);
+					y1 -= mulscale16(day, k); y2 = y1 + mulscale16(day, l);
+					if (clipinsideboxline(x, y, x1, y1, x2, y2, walldist + 1) != 0)
+					{
+						daz = spr->z; k = ((tilesizy[spr->picnum] * spr->yrepeat) << 1);
+						if (cstat & 128) daz += k;
+						if (picanm[spr->picnum] & 0x00ff0000) daz -= ((long)((signed char)((picanm[spr->picnum] >> 16) & 255))*spr->yrepeat << 2);
+						daz2 = daz - (k << 1);
+						clipyou = 1;
+					}
+					break;
+				case 32:
+				case 48:
+					if (((cstat & 48) == 48) && (voxoff[spr->picnum][0] != 0)) break;
+					daz = getfloorspritezofslope(spr, x, y);
+					daz2 = daz;
 
-						if ((cstat&64) != 0)
-							if ((z > daz) == ((cstat&8)==0)) continue;
+					if ((cstat & 64) != 0)
+						if ((z > daz) == ((cstat & 8) == 0)) continue;
 
-						tilenum = spr->picnum;
-						xoff = (long)((signed char)((picanm[tilenum]>>8)&255))+((long)spr->xoffset);
-						yoff = (long)((signed char)((picanm[tilenum]>>16)&255))+((long)spr->yoffset);
-						if ((cstat&4) > 0) xoff = -xoff;
-						if ((cstat&8) > 0) yoff = -yoff;
+					getfloorspritepoints(spr, spr->x, spr->y,
+						&x1, &x2, &x3, &x4,
+						&y1, &y2, &y3, &y4,
+						&dax, &day, &k, &l);
+					x1 -= x; y1 -= y;
+					x2 -= x; y2 -= y;
+					x3 -= x; y3 -= y;
+					x4 -= x; y4 -= y;
 
-						ang = spr->ang;
-						cosang = sintable[(ang+512)&2047]; sinang = sintable[ang];
-						xspan = tilesizx[tilenum]; xrepeat = spr->xrepeat;
-						yspan = tilesizy[tilenum]; yrepeat = spr->yrepeat;
+					dax = mulscale14(sintable[(spr->ang - 256 + 512) & 2047], walldist + 4);
+					day = mulscale14(sintable[(spr->ang - 256) & 2047], walldist + 4);
+					x1 += dax; x2 -= day; x3 -= dax; x4 += day;
+					y1 += day; y2 += dax; y3 -= day; y4 -= dax;
 
-						dax = ((xspan>>1)+xoff)*xrepeat; day = ((yspan>>1)+yoff)*yrepeat;
-						x1 += dmulscale16(sinang,dax,cosang,day)-x;
-						y1 += dmulscale16(sinang,day,-cosang,dax)-y;
-						l = xspan*xrepeat;
-						x2 = x1 - mulscale16(sinang,l);
-						y2 = y1 + mulscale16(cosang,l);
-						l = yspan*yrepeat;
-						k = -mulscale16(cosang,l); x3 = x2+k; x4 = x1+k;
-						k = -mulscale16(sinang,l); y3 = y2+k; y4 = y1+k;
-
-						dax = mulscale14(sintable[(spr->ang-256+512)&2047],walldist+4);
-						day = mulscale14(sintable[(spr->ang-256)&2047],walldist+4);
-						x1 += dax; x2 -= day; x3 -= dax; x4 += day;
-						y1 += day; y2 += dax; y3 -= day; y4 -= dax;
-
-						if ((y1^y2) < 0)
-						{
-							if ((x1^x2) < 0) clipyou ^= (x1*y2<x2*y1)^(y1<y2);
-							else if (x1 >= 0) clipyou ^= 1;
-						}
-						if ((y2^y3) < 0)
-						{
-							if ((x2^x3) < 0) clipyou ^= (x2*y3<x3*y2)^(y2<y3);
-							else if (x2 >= 0) clipyou ^= 1;
-						}
-						if ((y3^y4) < 0)
-						{
-							if ((x3^x4) < 0) clipyou ^= (x3*y4<x4*y3)^(y3<y4);
-							else if (x3 >= 0) clipyou ^= 1;
-						}
-						if ((y4^y1) < 0)
-						{
-							if ((x4^x1) < 0) clipyou ^= (x4*y1<x1*y4)^(y4<y1);
-							else if (x4 >= 0) clipyou ^= 1;
-						}
-						break;
+					if ((y1 ^ y2) < 0)
+					{
+						if ((x1 ^ x2) < 0) clipyou ^= (x1 * y2 < x2 * y1) ^ (y1 < y2);
+						else if (x1 >= 0) clipyou ^= 1;
+					}
+					if ((y2 ^ y3) < 0)
+					{
+						if ((x2 ^ x3) < 0) clipyou ^= (x2 * y3 < x3 * y2) ^ (y2 < y3);
+						else if (x2 >= 0) clipyou ^= 1;
+					}
+					if ((y3 ^ y4) < 0)
+					{
+						if ((x3 ^ x4) < 0) clipyou ^= (x3 * y4 < x4 * y3) ^ (y3 < y4);
+						else if (x3 >= 0) clipyou ^= 1;
+					}
+					if ((y4 ^ y1) < 0)
+					{
+						if ((x4 ^ x1) < 0) clipyou ^= (x4 * y1 < x1 * y4) ^ (y4 < y1);
+						else if (x4 >= 0) clipyou ^= 1;
+					}
+					break;
 				}
 
 				if (clipyou != 0)
 				{
-					if ((z > daz) && (daz > *ceilz)) { *ceilz = daz; *ceilhit = j+49152; }
-					if ((z < daz2) && (daz2 < *florz)) { *florz = daz2; *florhit = j+49152; }
+					if ((z > daz) && (daz > *ceilz)) { *ceilz = daz; *ceilhit = j + 49152; }
+					if ((z < daz2) && (daz2 < *florz)) { *florz = daz2; *florhit = j + 49152; }
 				}
 			}
 		}

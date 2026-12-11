@@ -59,13 +59,12 @@ EXTRN _espbak : dword
 EXTRN _pow2char : near
 EXTRN _pow2long : near
 
+EXTRN _transluc : dword
 EXTRN _slopeisfar : byte
+EXTRN _mdlshdmapptr : dword
+EXTRN _mdlshddarkcol : dword
 EXTRN _xdimuniversal : dword
 EXTRN _reciptabletextureint : near
-
-;EXTRN _ydetail : dword     ; com-line parameter retrieved from Duke3D game.c
-                            ; it's planned but not there yet but ydetail
-                            ; as a command-line parameter proven to work
 
 CODE SEGMENT PUBLIC USE32 'DATA'
 ASSUME cs:CODE,ds:CODE
@@ -2146,6 +2145,742 @@ slp2krdone:
 	ret
 
 ; === integer slopes drawing - finish ==============================================
+
+
+
+
+
+; === integer 3D model triangle vline renderer (486SX Pipeline Optimized) - start =====
+mdl2uinc        dd 0
+mdl2vinc        dd 0
+mdl2transmode   dd 0
+
+ALIGN 16
+PUBLIC setmdlpalookup_
+setmdlpalookup_:
+	; EAX = palookupoffs
+	mov dword ptr [mdlpalop-4], eax
+	mov dword ptr [mdlpalop2x-4], eax
+	mov dword ptr [mdlpalop3x-4], eax
+	mov dword ptr [mdlpalt1-4], eax
+	mov dword ptr [mdlpalt2-4], eax
+	mov dword ptr [mdlpaltp1-4], eax
+	mov dword ptr [mdlpaltp2-4], eax
+	mov dword ptr [mdlpaltp3-4], eax
+	ret
+
+ALIGN 16
+PUBLIC setupmdltrivlin2_
+setupmdltrivlin2_:
+	; Watcom fastcall:
+	; EAX = bufplc, EDX = palookupoffs, EBX = xsiz, ECX = ysiz
+	; Stack: [esp+4] = transmode (0=opaque, 1=trans1, 2=trans2)
+	push esi
+	push edi
+
+	; 1. Patch texture base address once per model (no per-span pipeline flush)
+	mov dword ptr [mdlbufop-4], eax
+	mov dword ptr [mdlbufop2x-4], eax
+	mov dword ptr [mdlbufop3x-4], eax
+	mov dword ptr [mdlbuft1-4], eax
+	mov dword ptr [mdlbuft2-4], eax
+	mov dword ptr [mdlbufp1-4], eax
+	mov dword ptr [mdlbufp2-4], eax
+	mov dword ptr [mdlbufp3-4], eax
+
+	; 2. Patch palette lookup address
+	mov dword ptr [mdlpalop-4], edx
+	mov dword ptr [mdlpalop2x-4], edx
+	mov dword ptr [mdlpalop3x-4], edx
+	mov dword ptr [mdlpalt1-4], edx
+	mov dword ptr [mdlpalt2-4], edx
+	mov dword ptr [mdlpaltp1-4], edx
+	mov dword ptr [mdlpaltp2-4], edx
+	mov dword ptr [mdlpaltp3-4], edx
+
+	; 3. Patch translucency table address
+	mov eax, dword ptr [_transluc]
+	mov edx, dword ptr [esp+12]
+	test eax, eax
+	jnz short mdltransok
+	xor edx, edx
+mdltransok:
+	mov dword ptr [mdltrnt1-4], eax
+	mov dword ptr [mdltrnt2-4], eax
+	mov dword ptr [mdl2transmode], edx
+
+	; 4. Patch screen scanline pitch (bpl = _ylookup[1])
+	mov eax, dword ptr [_ylookup+4]
+	mov dword ptr [mdlpincop-4], eax
+	mov dword ptr [mdlpincop2x-4], eax
+	mov dword ptr [mdlpincop3x-4], eax
+	mov dword ptr [mdlpinct1-4], eax
+	mov dword ptr [mdlpinct2-4], eax
+	mov dword ptr [mdlpincp1-4], eax
+	mov dword ptr [mdlpincp2-4], eax
+	mov dword ptr [mdlpincp3-4], eax
+
+	; 5. Patch ybits = log2(ysiz)
+	bsf eax, ecx
+	mov byte ptr [mdlshlop-1], al
+	mov byte ptr [mdlshlop2x-1], al
+	mov byte ptr [mdlshlop3x-1], al
+	mov byte ptr [mdlshlt1-1], al
+	mov byte ptr [mdlshlt2-1], al
+	mov byte ptr [mdlshlp1-1], al
+	mov byte ptr [mdlshlp2-1], al
+	mov byte ptr [mdlshlp3-1], al
+
+	; 6. Patch xmask = xsiz - 1 and ymask = ysiz - 1
+	dec ebx
+	dec ecx
+	mov dword ptr [mdlxmskop-4], ebx
+	mov dword ptr [mdlxmskop2x-4], ebx
+	mov dword ptr [mdlxmskop3x-4], ebx
+	mov dword ptr [mdlxmskt1-4], ebx
+	mov dword ptr [mdlxmskt2-4], ebx
+	mov dword ptr [mdlxmskp1-4], ebx
+	mov dword ptr [mdlxmskp2-4], ebx
+	mov dword ptr [mdlxmskp3-4], ebx
+	mov dword ptr [mdlymskop-4], ecx
+	mov dword ptr [mdlymskop2x-4], ecx
+	mov dword ptr [mdlymskop3x-4], ecx
+	mov dword ptr [mdlymskt1-4], ecx
+	mov dword ptr [mdlymskt2-4], ecx
+	mov dword ptr [mdlymskp1-4], ecx
+	mov dword ptr [mdlymskp2-4], ecx
+	mov dword ptr [mdlymskp3-4], ecx
+
+	pop edi
+	pop esi
+	ret 4
+
+ALIGN 16
+PUBLIC mdltrivlin2_
+mdltrivlin2_:
+	; EAX = uplc, EDX = vplc, EBX = uinc, ECX = vinc
+	; Stack: [esp+4] = p, [esp+8] = cnt
+	push ebp
+	push esi
+	push edi
+	push ebx
+
+	mov esi, eax                    ; ESI = uplc
+	mov ebp, edx                    ; EBP = vplc
+	mov dword ptr [mdl2uinc], ebx   ; Store uinc in L1 data cache (avoids SMC flush)
+	mov dword ptr [mdl2vinc], ecx   ; Store vinc in L1 data cache
+	mov edi, dword ptr [esp+20]     ; EDI = p
+	mov ecx, dword ptr [esp+24]     ; ECX = cnt (loop counter in register)
+	test ecx, ecx
+	jle mdldone
+
+	mov eax, dword ptr [mdl2transmode]
+	test eax, eax
+	jnz mdlchecktrans
+
+	; BRANCH 0: OPAQUE / MASKED 1x1 (Register loop counter, zero per-span SMC)
+	xor ebx, ebx
+mdlloopop:
+	mov eax, esi
+	mov edx, ebp
+	sar eax, 8
+	sar edx, 8
+	and eax, 88888888h
+mdlxmskop:
+	and edx, 88888888h
+mdlymskop:
+	shl eax, 8
+mdlshlop:
+	mov bl, byte ptr [eax+edx+88888888h]
+mdlbufop:
+	cmp bl, 255
+	je short mdlskipop
+	mov al, byte ptr [ebx+88888888h]
+mdlpalop:
+	mov byte ptr [edi], al
+mdlskipop:
+	add esi, dword ptr [mdl2uinc]
+	add ebp, dword ptr [mdl2vinc]
+	add edi, 88888888h
+mdlpincop:
+	dec ecx
+	jnz short mdlloopop
+	jmp mdldone
+
+mdlchecktrans:
+	cmp eax, 1
+	jne mdllooptr2entry
+
+	; BRANCH 1: TRANSLUCENT MODE 1
+	xor ebx, ebx
+mdllooptr1:
+	mov eax, esi
+	mov edx, ebp
+	sar eax, 8
+	sar edx, 8
+	and eax, 88888888h
+mdlxmskt1:
+	and edx, 88888888h
+mdlymskt1:
+	shl eax, 8
+mdlshlt1:
+	mov bl, byte ptr [eax+edx+88888888h]
+mdlbuft1:
+	cmp bl, 255
+	je short mdlskiptr1
+	xor eax, eax
+	mov al, byte ptr [ebx+88888888h]
+mdlpalt1:
+	mov ah, byte ptr [edi]
+	mov al, byte ptr [eax+88888888h]
+mdltrnt1:
+	mov byte ptr [edi], al
+mdlskiptr1:
+	add esi, dword ptr [mdl2uinc]
+	add ebp, dword ptr [mdl2vinc]
+	add edi, 88888888h
+mdlpinct1:
+	dec ecx
+	jnz short mdllooptr1
+	jmp mdldone
+
+	; BRANCH 2: TRANSLUCENT MODE 2
+mdllooptr2entry:
+	xor ebx, ebx
+mdllooptr2:
+	mov eax, esi
+	mov edx, ebp
+	sar eax, 8
+	sar edx, 8
+	and eax, 88888888h
+mdlxmskt2:
+	and edx, 88888888h
+mdlymskt2:
+	shl eax, 8
+mdlshlt2:
+	mov bl, byte ptr [eax+edx+88888888h]
+mdlbuft2:
+	cmp bl, 255
+	je short mdlskiptr2
+	xor eax, eax
+	mov ah, byte ptr [ebx+88888888h]
+mdlpalt2:
+	mov al, byte ptr [edi]
+	mov al, byte ptr [eax+88888888h]
+mdltrnt2:
+	mov byte ptr [edi], al
+mdlskiptr2:
+	add esi, dword ptr [mdl2uinc]
+	add ebp, dword ptr [mdl2vinc]
+	add edi, 88888888h
+mdlpinct2:
+	dec ecx
+	jnz short mdllooptr2
+
+mdldone:
+	pop ebx
+	pop edi
+	pop esi
+	pop ebp
+	ret 8
+
+; LQ2X ENTRY POINT (mdltrivlin2LQX_): 2px horizontal WORD write for near tris
+ALIGN 16
+PUBLIC mdltrivlin2LQX_
+mdltrivlin2LQX_:
+	push ebp
+	push esi
+	push edi
+	push ebx
+
+	mov esi, eax                    ; ESI = uplc
+	mov ebp, edx                    ; EBP = vplc
+	mov dword ptr [mdl2uinc], ebx
+	mov dword ptr [mdl2vinc], ecx
+	mov edi, dword ptr [esp+20]     ; EDI = p
+	mov ecx, dword ptr [esp+24]     ; ECX = cnt
+	test ecx, ecx
+	jle mdldone2x
+
+	xor ebx, ebx
+mdlloopop2x:
+	mov eax, esi
+	mov edx, ebp
+	sar eax, 8
+	sar edx, 8
+	and eax, 88888888h
+mdlxmskop2x:
+	and edx, 88888888h
+mdlymskop2x:
+	shl eax, 8
+mdlshlop2x:
+	mov bl, byte ptr [eax+edx+88888888h]
+mdlbufop2x:
+	cmp bl, 255
+	je short mdlskipop2x
+	mov al, byte ptr [ebx+88888888h]
+mdlpalop2x:
+	mov ah, al
+	mov word ptr [edi], ax          ; Write 2 horizontal pixels in one WORD
+mdlskipop2x:
+	add esi, dword ptr [mdl2uinc]
+	add ebp, dword ptr [mdl2vinc]
+	add edi, 88888888h
+mdlpincop2x:
+	dec ecx
+	jnz short mdlloopop2x
+
+mdldone2x:
+	pop ebx
+	pop edi
+	pop esi
+	pop ebp
+	ret 8
+
+; LQ3X ENTRY POINT (mdltrivlin2LQ3X_): 3px horizontal write for ultra-near tris
+ALIGN 16
+PUBLIC mdltrivlin2LQ3X_
+mdltrivlin2LQ3X_:
+	push ebp
+	push esi
+	push edi
+	push ebx
+
+	mov esi, eax                    ; ESI = uplc
+	mov ebp, edx                    ; EBP = vplc
+	mov dword ptr [mdl2uinc], ebx
+	mov dword ptr [mdl2vinc], ecx
+	mov edi, dword ptr [esp+20]     ; EDI = p
+	mov ecx, dword ptr [esp+24]     ; ECX = cnt
+	test ecx, ecx
+	jle mdldone3x
+
+	xor ebx, ebx
+mdlloopop3x:
+	mov eax, esi
+	mov edx, ebp
+	sar eax, 8
+	sar edx, 8
+	and eax, 88888888h
+mdlxmskop3x:
+	and edx, 88888888h
+mdlymskop3x:
+	shl eax, 8
+mdlshlop3x:
+	mov bl, byte ptr [eax+edx+88888888h]
+mdlbufop3x:
+	cmp bl, 255
+	je short mdlskipop3x
+	mov al, byte ptr [ebx+88888888h]
+mdlpalop3x:
+	mov ah, al
+	mov word ptr [edi], ax          ; Write pixels 0 & 1
+	mov byte ptr [edi+2], al        ; Write pixel 2
+mdlskipop3x:
+	add esi, dword ptr [mdl2uinc]
+	add ebp, dword ptr [mdl2vinc]
+	add edi, 88888888h
+mdlpincop3x:
+	dec ecx
+	jnz short mdlloopop3x
+
+mdldone3x:
+	pop ebx
+	pop edi
+	pop esi
+	pop ebp
+	ret 8
+
+
+mdlpiz      dd 0
+mdlpuz      dd 0
+mdlpvz      dd 0
+mdlpdiz     dd 0
+mdlpduz     dd 0
+mdlpdvz     dd 0
+mdlpuplc    dd 0
+mdlpvplc    dd 0
+mdlpuinc    dd 0
+mdlpvinc    dd 0
+mdlpcnt     dd 0
+mdlpstep    dd 0
+mdlpdest    dd 0
+mdlpxstep   dd 0
+
+; Watcom C register calling convention:
+; EAX = iz0, EDX = uz0, EBX = vz0, ECX = diz_per_px, ESI = duz_per_px, EDI = dvz_per_px
+; Stack: [esp+4] = p (dest), [esp+8] = cnt, [esp+12] = xstep (1, 2, or 3)
+ALIGN 16
+PUBLIC mdltrivlin2persp_
+mdltrivlin2persp_:
+	push ebp
+	push esi
+	push edi
+	push ebx
+
+	; Save per-pixel deltas directly from registers ECX, ESI, EDI
+	mov dword ptr [mdlpdiz], ecx
+	mov dword ptr [mdlpduz], esi
+	mov dword ptr [mdlpdvz], edi
+
+	mov ecx, dword ptr [esp+24]     ; ECX = cnt
+	test ecx, ecx
+	jle mdlpexit
+
+	mov dword ptr [mdlpcnt], ecx
+	mov dword ptr [mdlpiz], eax
+	mov dword ptr [mdlpuz], edx
+	mov dword ptr [mdlpvz], ebx
+
+	mov eax, dword ptr [esp+20]     ; EAX = p (screen pointer)
+	mov dword ptr [mdlpdest], eax
+	mov eax, dword ptr [esp+28]     ; EAX = xstep
+	mov dword ptr [mdlpxstep], eax
+
+	; Compute initial uplc, vplc at top of column: z0 = fastrecip(iz >> 10)
+	mov eax, dword ptr [mdlpiz]
+	sar eax, 10
+	cmp eax, 1
+	jg short mdlpz0ok
+	mov eax, 1
+mdlpz0ok:
+	call mdlkrfast                  ; EAX = z0 (2.30)
+	mov ebx, eax
+	imul dword ptr [mdlpuz]
+	shrd eax, edx, 20
+	mov dword ptr [mdlpuplc], eax   ; uplc = mulscale20(uz, z0)
+	mov eax, ebx
+	imul dword ptr [mdlpvz]
+	shrd eax, edx, 20
+	mov dword ptr [mdlpvplc], eax   ; vplc = mulscale20(vz, z0)
+
+mdlpblockloop:
+	mov ecx, dword ptr [mdlpcnt]
+	test ecx, ecx
+	jle mdlpexit
+
+	cmp ecx, 32
+	jl short mdlptail
+	mov ecx, 32                     ; Full 32-pixel perspective block
+mdlptail:
+	mov dword ptr [mdlpstep], ecx
+
+	; Advance iz, uz, vz by step pixels: iz_next = iz + diz * step
+	mov eax, dword ptr [mdlpdiz]
+	imul ecx
+	add eax, dword ptr [mdlpiz]
+	mov dword ptr [mdlpiz], eax
+
+	mov eax, dword ptr [mdlpduz]
+	imul ecx
+	add eax, dword ptr [mdlpuz]
+	mov dword ptr [mdlpuz], eax
+
+	mov eax, dword ptr [mdlpdvz]
+	imul ecx
+	add eax, dword ptr [mdlpvz]
+	mov dword ptr [mdlpvz], eax
+
+	; Compute uend, vend at end of 32px block
+	mov eax, dword ptr [mdlpiz]
+	sar eax, 10
+	cmp eax, 1
+	jg short mdlpz1ok
+	mov eax, 1
+mdlpz1ok:
+	call mdlkrfast                  ; EAX = z1 (2.30)
+	mov ebx, eax
+	imul dword ptr [mdlpuz]
+	shrd eax, edx, 20
+	mov esi, eax                    ; ESI = uend
+	mov eax, ebx
+	imul dword ptr [mdlpvz]
+	shrd eax, edx, 20
+	mov edi, eax                    ; EDI = vend
+
+	; Compute linear increments uinc, vinc across this block
+	mov eax, esi
+	sub eax, dword ptr [mdlpuplc]
+	mov edx, edi
+	sub edx, dword ptr [mdlpvplc]
+
+	mov ecx, dword ptr [mdlpstep]
+	cmp ecx, 32
+	jne short mdlptaildiv
+
+	; Fast shift by 5 for full 32px block
+	sar eax, 5
+	sar edx, 5
+	mov dword ptr [mdlpuinc], eax
+	mov dword ptr [mdlpvinc], edx
+	jmp short mdlprunspan
+
+mdlptaildiv:
+	; Use reciprocal table for tail (< 32px): invrem = reciptabletextureint[step] >> 14 (gives .16)
+	mov ebx, dword ptr [_reciptabletextureint + ecx*4]
+	shr ebx, 14                     ; 2.30 -> 16.16
+	mov ecx, edx                    ; Save dv
+	imul ebx
+	shrd eax, edx, 16
+	mov dword ptr [mdlpuinc], eax
+	mov eax, ecx
+	imul ebx
+	shrd eax, edx, 16
+	mov dword ptr [mdlpvinc], eax
+
+mdlprunspan:
+	; Save uend, vend for next block before inner loop
+	push esi
+	push edi
+
+	mov esi, dword ptr [mdlpuplc]
+	mov ebp, dword ptr [mdlpvplc]
+	mov edi, dword ptr [mdlpdest]
+	mov ecx, dword ptr [mdlpstep]
+	xor ebx, ebx
+
+	mov eax, dword ptr [mdlpxstep]
+	cmp eax, 2
+	je short mdlpinner2x
+	cmp eax, 3
+	je short mdlpinner3x
+
+; --- 1X INNER LOOP (Reuses SMC patches from setupmdltrivlin2_) ---
+mdlpinner1x:
+	mov eax, esi
+	mov edx, ebp
+	sar eax, 8
+	sar edx, 8
+	and eax, 88888888h
+mdlxmskp1:
+	and edx, 88888888h
+mdlymskp1:
+	shl eax, 8
+mdlshlp1:
+	mov bl, byte ptr [eax+edx+88888888h]
+mdlbufp1:
+	cmp bl, 255
+	je short mdlpskip1x
+	mov al, byte ptr [ebx+88888888h]
+mdlpaltp1:
+	mov byte ptr [edi], al
+mdlpskip1x:
+	add esi, dword ptr [mdlpuinc]
+	add ebp, dword ptr [mdlpvinc]
+	add edi, 88888888h
+mdlpincp1:
+	dec ecx
+	jnz short mdlpinner1x
+	jmp short mdlpspandone
+
+; --- 2X INNER LOOP ---
+mdlpinner2x:
+	mov eax, esi
+	mov edx, ebp
+	sar eax, 8
+	sar edx, 8
+	and eax, 88888888h
+mdlxmskp2:
+	and edx, 88888888h
+mdlymskp2:
+	shl eax, 8
+mdlshlp2:
+	mov bl, byte ptr [eax+edx+88888888h]
+mdlbufp2:
+	cmp bl, 255
+	je short mdlpskip2x
+	mov al, byte ptr [ebx+88888888h]
+mdlpaltp2:
+	mov ah, al
+	mov word ptr [edi], ax
+mdlpskip2x:
+	add esi, dword ptr [mdlpuinc]
+	add ebp, dword ptr [mdlpvinc]
+	add edi, 88888888h
+mdlpincp2:
+	dec ecx
+	jnz short mdlpinner2x
+	jmp short mdlpspandone
+
+; --- 3X INNER LOOP ---
+mdlpinner3x:
+	mov eax, esi
+	mov edx, ebp
+	sar eax, 8
+	sar edx, 8
+	and eax, 88888888h
+mdlxmskp3:
+	and edx, 88888888h
+mdlymskp3:
+	shl eax, 8
+mdlshlp3:
+	mov bl, byte ptr [eax+edx+88888888h]
+mdlbufp3:
+	cmp bl, 255
+	je short mdlpskip3x
+	mov al, byte ptr [ebx+88888888h]
+mdlpaltp3:
+	mov ah, al
+	mov word ptr [edi], ax
+	mov byte ptr [edi+2], al
+mdlpskip3x:
+	add esi, dword ptr [mdlpuinc]
+	add ebp, dword ptr [mdlpvinc]
+	add edi, 88888888h
+mdlpincp3:
+	dec ecx
+	jnz short mdlpinner3x
+
+mdlpspandone:
+	mov dword ptr [mdlpdest], edi
+	pop edi                         ; vend
+	pop esi                         ; uend
+	mov dword ptr [mdlpuplc], esi
+	mov dword ptr [mdlpvplc], edi
+
+	mov eax, dword ptr [mdlpstep]
+	sub dword ptr [mdlpcnt], eax
+	jg mdlpblockloop
+
+mdlpexit:
+	pop ebx
+	pop edi
+	pop esi
+	pop ebp
+	ret 12
+
+; --- Built-in fast BSR table reciprocal (no Newton-Raphson) ---
+mdlkrfast:
+	cmp eax, 4095
+	jbe short mdlkrftbl
+	bsr ecx, eax
+	sub ecx, 11
+	mov ebx, eax
+	shr ebx, cl
+	mov eax, dword ptr [_reciptabletextureint + ebx*4]
+	shr eax, cl
+	ret
+mdlkrftbl:
+	test eax, eax
+	jz short mdlkrfzero
+	mov eax, dword ptr [_reciptabletextureint + eax*4]
+	ret
+mdlkrfzero:
+	mov eax, 7FFFFFFFh
+	ret
+
+; Fast 1-bit 64x64 Shadow Silhouette Vertical Span Renderer (486/Pentium/K6)
+mdlshdmap   dd 0
+mdlshdxlut  dd 0
+mdlshddark  dd 0
+mdlshduinc  dd 0
+mdlshdvinc  dd 0
+mdlshdpinc  dd 0
+mdlshdxstep dd 0
+
+; Watcom fastcall:
+; EAX = uplc (16.16), EDX = vplc (16.16), EBX = uinc, ECX = vinc
+; Stack: [esp+4] = p (screen dest), [esp+8] = cnt, [esp+12] = xstep (1 or 2)
+ALIGN 16
+PUBLIC mdlshadowvline_
+mdlshadowvline_:
+	push ebp
+	push esi
+	push edi
+	push ebx
+
+	mov esi, eax                    ; ESI = uplc
+	mov ebp, edx                    ; EBP = vplc
+	mov dword ptr [mdlshduinc], ebx
+	mov dword ptr [mdlshdvinc], ecx
+
+	mov edi, dword ptr [esp+20]     ; EDI = p
+	mov ecx, dword ptr [esp+24]     ; ECX = cnt
+	test ecx, ecx
+	jle mdlshddone
+
+	mov eax, dword ptr [esp+28]     ; EAX = xstep
+	mov dword ptr [mdlshdxstep], eax
+
+	mov eax, dword ptr [_mdlshdmapptr]
+	mov dword ptr [mdlshdmap], eax
+	mov eax, dword ptr [_transluc]
+	mov dword ptr [mdlshdxlut], eax
+	mov eax, dword ptr [_mdlshddarkcol]
+	shl eax, 8
+	mov dword ptr [mdlshddark], eax
+	mov eax, dword ptr [_ylookup+4]
+	mov dword ptr [mdlshdpinc], eax
+
+mdlshdloop:
+	mov eax, esi
+	mov edx, ebp
+	shr eax, 16
+	shr edx, 16
+	and eax, 63                     ; u & 63
+	and edx, 63                     ; v & 63
+	shl edx, 6
+	or  eax, edx                    ; bit_index = (v << 6) | u  [0..4095]
+
+	mov ebx, eax
+	shr ebx, 5                      ; dword_index = bit_index >> 5
+	and eax, 31                     ; bit_offset  = bit_index & 31
+	mov edx, dword ptr [mdlshdmap]
+	mov edx, dword ptr [edx + ebx*4]
+	bt  edx, eax                    ; Test bit in 64x64 shadow silhouette
+	jnc short mdlshdskip            ; Skip immediately without touching video RAM
+
+	; Darken pixel via translucency LUT: xlut[(dark_col << 8) | bg]
+	mov ebx, dword ptr [mdlshdxlut]
+	test ebx, ebx
+	jz short mdlshdsolid
+
+	xor eax, eax
+	mov al, byte ptr [edi]
+	or  eax, dword ptr [mdlshddark]
+	mov al, byte ptr [ebx + eax]
+	mov byte ptr [edi], al
+
+	; mdl shadow pixelization - start
+	cmp dword ptr [mdlshdxstep], 1
+	jle short mdlshdskip
+	xor eax, eax
+	mov al, byte ptr [edi+1]
+	or  eax, dword ptr [mdlshddark]
+	mov al, byte ptr [ebx + eax]
+	mov byte ptr [edi+1], al
+
+	cmp dword ptr [mdlshdxstep], 2
+	jle short mdlshdskip
+	xor eax, eax
+	mov al, byte ptr [edi+2]
+	or  eax, dword ptr [mdlshddark]
+	mov al, byte ptr [ebx + eax]
+	mov byte ptr [edi+2], al
+	; mdl shadow pixelization - finish
+
+	jmp short mdlshdskip
+
+mdlshdsolid:
+	mov eax, dword ptr [mdlshddark]
+	shr eax, 8
+	mov byte ptr [edi], al
+
+mdlshdskip:
+	add esi, dword ptr [mdlshduinc]
+	add ebp, dword ptr [mdlshdvinc]
+	add edi, dword ptr [mdlshdpinc]
+	dec ecx
+	jnz short mdlshdloop
+
+mdlshddone:
+	pop ebx
+	pop edi
+	pop esi
+	pop ebp
+	ret 12
+
+; === integer 3D model triangle vline renderer - finish ======================
 
 
 

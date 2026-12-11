@@ -5,5 +5,5 @@ option stub=dos32a.exe
 option u
 name D3DLQ3
 file game,actors,gamedef,global,menues,player,premap,sector,sounds,rts,config
-file eng386,cash386,mm386ti,alq3x,animlib,portals,sndext,midslic
+file eng386,cash386,mm386ti,alq3x,animlib,portals,sndext,midslic,mdl3d,md3dconv
 library audio_wf.lib,mact\mact386.lib,butwcd4.lib

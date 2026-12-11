@@ -111,7 +111,9 @@ char midram = 0;          // Set to 1 by /midram command-line flag to force dire
 char midforcestream = 0;  // Set to 1 by /MIDFORCESTREAM to force streaming even for small files
 char lowram = 0;          // Set low-RAM mode to reduce big tiles to save RAM (more pixelization)
 char lowramnocache = 0;   // Do NOT dump downscaled tilepics in ARD files on a disk if set
-char lowramforced = 0;
+char lowramforced = 0;    // Whether a low ram mode was forced or not
+char cnvm3d_mode = 0;     // Set 3D mdl converter mode, to D3M when 0 and to MD3 if 1, to OBJ if 2
+char do_cnvm3d = 0;
 long midslicesize_kb = 0; // Set via /MIDSLICESIZE# (in KB, 0 = auto)
 
 // 2-way PCM VOC/WAV to DVI/IMA WAV converter
@@ -7009,6 +7011,7 @@ void comlinehelp(char **argv)
         "  /MIDFORCESTREAM   Force MIDI/XMI streaming despite RAM amount",
         "  /MIDRAM           Force MIDI/XMI RAM streaming (no temp files)",
         "  /MIDSLICESIZE#    Force MIDI slice size in KB (16-1024, e.g. 32)",
+        "  /CNVM3D[0|1|2]    Conv GRP/root 3D mdls to D3M if 0, MD3 1, or OBJ 2)",
         "  /CNVSND2WAVAD[2-5] Convert GRP/root sounds DVI ADPCM WAV (2-5 bit)",
         "  /CNVADPCMTOPCM[0-1] Decode ADPCM WAVs to PCM (0=VOC, 1=WAV)",
         "",
@@ -7269,6 +7272,25 @@ void checkcommandline(int argc,char **argv)
                             }
                             cnv_snd_pcm_mode   = (mch == '1') ? 1 : 0;
                             cnv_snd_adpcm_bits = 0;
+                            break;
+                        }
+                        if (strnicmp(c, "cnvm3d", 6) == 0)
+                        {
+                            num_ptr = c + 6;
+                            if (*num_ptr == '=' || *num_ptr == ':')
+                                num_ptr++;
+                            mch = *num_ptr;
+                            if (mch == '\0' && (i + 1) < argc)
+                            {
+                                nxt_arg = argv[i + 1];
+                                if (*nxt_arg >= '0' && *nxt_arg <= '2' && *(nxt_arg + 1) == '\0')
+                                {
+                                    mch = *nxt_arg;
+                                    i++;
+                                }
+                            }
+                            cnvm3d_mode = (mch >= '0' && mch <= '2') ? (mch - '0') : 0;
+                            do_cnvm3d = 1;
                             break;
                         }
 
@@ -8079,6 +8101,12 @@ void main(int argc,char **argv)
     initgroupfile("duke3d.grp");
 
     checkcommandline(argc,argv);
+    if (do_cnvm3d)
+    {
+        batchconvertmodels3d((int)cnvm3d_mode);
+        exit(0);
+    }
+    initmodels3d();               // Initialize 3D models
 
     // Converter PCM<->ADPCM related stuff below
     if (cnv_snd_adpcm_bits > 0)

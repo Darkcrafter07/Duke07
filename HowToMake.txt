@@ -13,8 +13,8 @@ darkcrafter774@gmail.com
 5. Delete all *.obj files if found
 6. To build for 386, run file "MakeLQ2.bat"
 7. Don't worry about linking errors
-8. Copy files alq2x.obj, k.obj, eng386.obj, cash386.obj, mm386ti.obj
-   to D07_source
+8. Copy files alq2x.obj, k.obj, eng386.obj, cash386.obj, mm386ti.obj,
+              md3dconv.obj, mdl3d.obj to "D07_source"
 9. Navigate to D07_source
 10. Copy file "Prag386.h" as "Pragmas.h" (replace)
 11. Run file "MakeLQ2.bat"
@@ -50,6 +50,107 @@ D07LQ2X.exe
 
 D07LQ2X is compiled for 386 including all C and asm refactored
 code, so that should run.
+===========================================================================
+v0.37 changes (December 11, 2026):
+
+1) Add 3D models support:
+   - MD3 and OBJ up to 8192 triangles;
+   - will convert automatically to a new D3M format;
+   - will work on a 386SX CPU and 486SX fast;
+   - supports simplified mesh collision (baked automatically in voxels);
+   - supports all sprite flip modes;
+   - supports all sprite transparency modes;
+   - support transparent textures (like fences and leaves);
+   - casts shadows on the floor (fast);
+   - supports a variable pixelization (up to 3 times in close-up);
+   - create "models.def" file in your game root or place it in GRP;
+
+// MODELS.DEF
+//
+// Supported Formats:
+//
+//   1. Modern Named Syntax (recommended - quotes & any parameter order,
+//      omitted use defaults):
+//
+//      model <tile> "<file>" [skin=<tile>] [scale=<pct>] [lod0=<dist>]
+//                            [lod1=<dist>] [lod2=<dist>] [sprite=<0|1>]
+//                      [bfc=<0|1>] [flatsclip=<0|1>] [wallclip=<-1..2>]
+//                            [voxelcoll=<-1..1>] [maxpix=<1..3>]
+//
+//   2. Legacy Positional Syntax (backward-compatible):
+//
+//      model <tile> <file> [skin] [scale] [lod0] [lod1] [lod2]
+//                          [sprite] [bfc] [flatsclip] [wallclip]
+//                          [voxelcoll] [maxpix]
+//
+// Mandatory Parameters:
+//
+//   <tile>          : Build ART tile number of the sprite to replace
+//                     with a 3D model.
+//   "<file>"        : Path to .D3M, .MD3, or .OBJ model file (in game
+//                     folder or .GRP). Quotes allow spaces in paths.
+//                   .MD3/.OBJ are auto-converted to .D3M with baked
+//                   64x64x64 voxel-frost collision hull on first load.
+//
+// Optional Parameters & Default Values:
+//
+//   skin=<tile>     : ART tile number used as the UV texture skin
+//                     (default: same as <tile>).
+//   scale=<pct>     : Size multiplier in percent: 100 = 1.0x, 50 = 0.5x,
+//                     200 = 2.0x (default: 100).
+//   lod0=<dist>     : Max distance in Build XY units for high-detail
+//                     LOD 0 (default: 12288).
+//   lod1=<dist>     : Max distance for medium-detail LOD 1
+//                     (default: 24576).
+//   lod2=<dist>     : Max distance for low-detail LOD 2
+//                     (default: 49152).
+//                     Note: 0 uses the engine default distance.
+//   sprite=<0|1>    : 1 = fall back to 2D ART sprite beyond lod2 distance,
+//                     0 = always render 3D model at any distance
+//                     (default: 1).
+//   bfc=<0|1>       : Backface culling: 1 = skip back-facing triangles
+//                     (faster, solid meshes), 0 = render both sides
+//                     (use for thin foliage, glass, or open sheets)
+//                     (default: 1).
+// flatsclip=<0|1> : Sector floor/ceiling clipping: 1 = analytically clip
+//                   triangles against sloped/flat sector floors & ceilings
+//                   so sunken models never poke through, 0 = disable
+//                   floor/ceiling clipping (default: 0).
+//   wallclip=<-1..2>: Wall occlusion clipping depth mode (default: 0):
+//                     -1 = disable wall occlusion completely
+//                          (e.g. HUD / overlay models),
+//                      0 = near edge (prevents walls behind the model from
+//                          clipping it when parked close),
+//                      1 = center depth (standard Build sprite depth
+//                          clipping),
+//                      2 = far edge (strict clipping when partially
+//                          behind corners/walls).
+//   voxelcoll=<-1..1>: 3D collision & physics mode (requires sprite
+//                     blocking flag 'B' / 'H' in map):
+//                     1 = 64x64x64 Voxel-Frost shell (walk on hoods/roofs,
+//                         duck in cabins, step-up support, smooth sliding,
+//                         open-window hitscan/rocket rays) (default: 1),
+//                     0 = fast Oriented Bounding Box (OBB) without voxel
+//                        grid scan (best for crates/rocks),
+//                    -1 = disable 3D collision (use standard Build 2D
+//                         cylinder clipdist).
+//   maxpix=<1..3>   : Max horizontal pixelization step (LQX) for very close
+//                     triangles to boost FPS: 1 = crisp 1x1 pixels,
+//                     2 = up to 2x1 near, 3 = up to 3x1 ultra-near
+//                     (default: 3).
+//
+// Comments starting with //, #, or ; (full-line or inline) are ignored.
+//====================================================================================
+
+//    tile mdl    txtur scl l l l s b f w v m
+model 4000 CAR.MD3 4001 100 0 0 0 0 1 1 1 1 3
+
+
+2) Add EDuke32 sloped floor sprites:
+   - supports some collision;
+   - drawn with the 3D model rasterizer;
+   - in Mapster32, get your cursor onto a floor sprite, press "[" or "]" to
+     set the slope angle, save the map;
 ===========================================================================
 v0.36 changes (December 2, 2026):
 1) Fix sound stream:
